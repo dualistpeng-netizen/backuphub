@@ -1,0 +1,47 @@
+{
+    "groups": [
+        {
+            "name": "test1",
+            "nodes": [
+                {
+                    "name": "test",
+                    "url": "http://192.168.48.206:8087/",
+                    "status": "online"
+                },
+                {
+                    "name": "pre",
+                    "url": "http://192.168.48.206:8080/",
+                    "status": "online"
+                }
+            ]
+        },
+        {
+            "name": "正式",
+            "nodes": []
+        }
+    ],
+    "dashboard": {
+        "total_storage_gb": null,
+        "restore_drill": {
+            "date": "",
+            "status": "unknown",
+            "note": ""
+        },
+        "backup_status_sources": [
+            {
+                "url": "http://192.168.48.206:8088/backup_status.jsonl",
+                "file": "",
+                "env": "",
+                "max_items": 200,
+                "timeout": 6
+            }
+        ],
+        "backup_status": {
+            "url": "http://192.168.48.206:8088/backup_status.jsonl",
+            "file": "",
+            "env": "",
+            "max_items": 200,
+            "timeout": 6
+        }
+    }
+}

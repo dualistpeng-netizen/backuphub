@@ -1,0 +1,1058 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <title>BACKUP HUB Pro - Ultimate Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.14.0/Sortable.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vuedraggable@4.1.0/dist/vuedraggable.umd.min.js"></script>
+    <style>
+        [v-cloak] { display: none !important; }
+        .drag-ghost { opacity: 0.2; background: #3b82f6 !important; border: 2px solid #3b82f6 !important; border-radius: 1rem; }
+        .active-node { background-color: #eff6ff; border-color: #3b82f6 !important; }
+        .status-pulse { animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+        ::-webkit-scrollbar { width: 4px; }
+        ::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
+        .highlight { background-color: #fef08a; color: #1e40af; font-weight: bold; border-radius: 2px; }
+        .toast-enter-active, .toast-leave-active { transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); }
+        .toast-enter-from { opacity: 0; transform: translateX(30px); }
+        .toast-leave-to { opacity: 0; transform: scale(0.9); }
+        .arrow-rotate { transition: transform 0.3s ease; }
+        .arrow-collapsed { transform: rotate(-90deg); }
+
+        /* 右键菜单和打包动画样式 */
+        .context-menu { z-index: 1000; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1); border: 1px solid #f1f5f9; transform-origin: top left; animation: menu-pop 0.2s cubic-bezier(0.4, 0, 0.2, 1); }
+        @keyframes menu-pop { from { opacity: 0; transform: scale(0.95) translateY(-5px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+        .skeleton { background: linear-gradient(90deg, #f8fafc 25%, #f1f5f9 50%, #f8fafc 75%); background-size: 200% 100%; animation: skeleton-loading 1.5s infinite; }
+        @keyframes skeleton-loading { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 font-sans" @click="closeContextMenu" @contextmenu="closeContextMenu">
+    <div id="app" v-cloak class="flex h-screen overflow-hidden">
+        
+        <aside class="w-80 bg-white border-r flex flex-col shadow-sm">
+            <div class="p-6 border-b flex justify-between items-center bg-white z-20">
+                <div>
+                    <h1 class="font-black text-xl tracking-tighter text-blue-600 italic">BACKUP HUB</h1>
+                    <div class="text-[10px] font-black uppercase tracking-widest text-slate-400 mt-1">业务备份中台</div>
+                </div>
+            </div>
+
+            <div class="px-4 pt-4">
+                <button @click="goHome" :class="['w-full px-4 py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-widest transition border', !currentNode ? 'bg-blue-50 text-blue-700 border-blue-100' : 'bg-white text-slate-400 border-slate-100 hover:text-blue-600']">仪表盘总览</button>
+            </div>
+
+            <div class="px-4 pt-4">
+                <div class="text-[10px] font-black uppercase tracking-widest text-slate-300">业务系统</div>
+            </div>
+
+            <div id="groupList" class="flex-1 overflow-y-auto p-4">
+                <draggable v-model="data.groups" item-key="name" ghost-class="drag-ghost" @end="saveToBackend" :animation="300" handle=".group-handle" class="space-y-4">
+                    <template #item="{ element: group, index: gIdx }">
+                        <div class="bg-slate-100/40 rounded-2xl p-2 border border-transparent hover:border-slate-200 transition-all group/sec relative">
+                            <div class="relative flex items-center justify-between px-2 py-1 min-h-[32px]">
+                                <div v-if="group._editing" class="absolute inset-0 z-30 bg-white rounded-lg flex items-center px-1 shadow-md border-2 border-blue-500">
+                                    <input v-model="group.name" @blur="saveGroupName(group)" @keyup.enter="$event.target.blur()" @mousedown.stop v-focus class="w-full text-[10px] font-black text-blue-600 uppercase outline-none bg-transparent px-1 cursor-text">
+                                </div>
+                                <div v-else class="flex items-center flex-1 min-w-0 cursor-pointer" @click="group._collapsed = !group._collapsed">
+                                    <span class="group-handle text-[10px] font-black text-slate-400 uppercase tracking-widest mr-2 opacity-50 cursor-move hover:text-blue-500 transition-colors" @click.stop>::</span>
+                                    <span :class="['text-[8px] mr-2 arrow-rotate', group._collapsed ? 'arrow-collapsed' : '']">▼</span>
+                                    <span @dblclick.stop="editGroup(group)" class="text-[10px] font-black text-slate-500 uppercase tracking-widest truncate hover:text-blue-600 transition-all">{{ group.name }}</span>
+                                    <span v-if="group._collapsed && group.nodes.length" class="ml-2 text-[9px] bg-slate-200 text-slate-500 px-1.5 py-0.5 rounded-full font-bold">{{ group.nodes.length }}</span>
+                                    <button @click.stop="editGroup(group)" class="ml-2 opacity-0 group-hover/sec:opacity-100 text-[10px] text-slate-300 hover:text-blue-500 transition">编辑</button>
+                                </div>
+                                <button v-if="!group._editing" @click.stop="removeGroup(gIdx)" class="text-red-300 text-[10px] font-bold uppercase hover:text-red-600 ml-2 transition">删除</button>
+                            </div>
+                            
+                            <draggable v-show="!group._collapsed" v-model="group.nodes" group="nodes" item-key="url" ghost-class="drag-ghost" @end="saveToBackend" :animation="200" class="mt-2 min-h-[10px] space-y-2">
+                                <template #item="{ element: node, index: nIdx }">
+                                    <div @click="!node._editing && selectNode(node)" :class="['group relative p-3 rounded-xl cursor-pointer transition-all border bg-white shadow-sm', currentNode && currentNode.url === node.url ? 'active-node ring-1 ring-blue-500' : 'border-slate-100 hover:border-blue-200 shadow-slate-200/50']">
+                                        <div v-if="node._editing" class="space-y-2 p-1" @click.stop @mousedown.stop>
+                                            <input v-model="node.name" v-focus class="w-full text-xs border rounded px-2 py-1 outline-none focus:ring-1 ring-blue-400 cursor-text" placeholder="名称">
+                                            <input v-model="node.url" class="w-full text-[10px] border rounded px-2 py-1 font-mono outline-none cursor-text" placeholder="URL">
+                                            <div class="flex gap-2 justify-end">
+                                                <button @click="saveEdit(node)" class="text-[10px] bg-blue-600 text-white px-3 py-1 rounded-md font-bold">保存</button>
+                                                <button @click="node._editing = false" class="text-[10px] bg-slate-100 text-slate-500 px-3 py-1 rounded-md">取消</button>
+                                            </div>
+                                        </div>
+                                        <div v-else>
+                                            <div class="text-sm font-bold truncate pr-16 text-slate-700">{{ node.name }}</div>
+                                            <div v-if="node.owner" class="text-[10px] text-slate-400 mt-1">负责人：{{ node.owner }}</div>
+                                            <div :class="['absolute right-3 top-4 w-2.5 h-2.5 rounded-full border-2 border-white shadow-sm transition-colors', node.status==='online'?'bg-green-500':(node.status==='testing'?'bg-yellow-400 status-pulse':'bg-red-400')]"></div>
+                                            <div class="absolute right-8 top-3.5 opacity-0 group-hover:opacity-100 flex gap-2 transition-all transform translate-x-2 group-hover:translate-x-0">
+                                                <button @click.stop="testConnection(node)" class="text-xs p-1 hover:bg-slate-100 rounded">测</button>
+                                                <button @click.stop="node._editing = true" class="text-xs p-1 hover:bg-slate-100 rounded">编</button>
+                                            </div>
+                                        </div>
+                                        <button @click.stop="removeNode(gIdx, nIdx)" class="absolute -right-1 -top-1 opacity-0 group-hover:opacity-100 bg-slate-800 text-white rounded-full w-5 h-5 flex items-center justify-center text-[10px] shadow-lg">×</button>
+                                    </div>
+                                </template>
+                            </draggable>
+                        </div>
+                    </template>
+                </draggable>
+            </div>
+
+            <div class="p-5 bg-white border-t space-y-2">
+                <button @click="openConfig" class="w-full bg-slate-900 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-slate-800 shadow-lg shadow-slate-900/20 transition">配置中心</button>
+                <div class="text-[10px] text-slate-400">管理业务系统与数据源</div>
+            </div>
+        </aside>
+
+        <main class="flex-1 flex flex-col overflow-hidden bg-white">
+            <header class="h-20 border-b flex items-center px-8 gap-6 justify-between">
+                <div v-if="currentNode" class="flex items-center gap-1 text-sm font-bold text-slate-400 overflow-hidden min-w-0">
+                    <span @click="setPath('')" class="cursor-pointer hover:text-blue-600 transition flex-shrink-0">ROOT</span>
+                    <div v-for="(s, i) in pathSegments" :key="i" class="flex items-center min-w-0">
+                        <span class="mx-2 opacity-30">/</span>
+                        <span @click="goToSegment(i)" class="cursor-pointer hover:text-blue-600 transition truncate">{{ s }}</span>
+                    </div>
+                    <button v-if="currentNode && currentNode.url" @click="copyCurrentPath" class="ml-4 p-1.5 bg-slate-50 hover:bg-blue-50 rounded-lg text-slate-400 hover:text-blue-600 transition flex-shrink-0" title="复制当前路径">复制</button>
+                </div>
+                <div v-else class="flex flex-col">
+                    <span class="text-[10px] font-black uppercase tracking-widest text-slate-400">业务备份中心</span>
+                    <span class="text-lg font-black text-slate-800">请选择业务系统</span>
+                </div>
+                
+                <div v-if="currentNode" class="relative w-64">
+                    <input v-model="search" placeholder="搜索 (支持空格)..." class="w-full pl-10 pr-4 py-2 bg-slate-100 rounded-2xl text-xs outline-none focus:ring-2 ring-blue-500/10 transition-all">
+                    <span class="absolute left-4 top-2.5 opacity-30 text-xs">搜</span>
+                </div>
+                <div v-else class="flex items-center gap-2">
+                    <button @click="testAllNodes" class="px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest border border-slate-200 text-slate-500 hover:text-blue-600 hover:border-blue-200 transition">刷新全部节点</button>
+                </div>
+            </header>
+
+            <div class="flex-1 overflow-auto p-6 relative">
+                <div v-if="!currentNode" class="space-y-6">
+                    <section class="grid gap-4 lg:grid-cols-3">
+                        <div class="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
+                            <div class="text-[10px] font-black uppercase tracking-widest text-slate-400">总存储空间</div>
+                            <div class="mt-3 text-3xl font-black text-slate-800">{{ totalStorageDisplay }}</div>
+                            <div class="mt-1 text-[10px] text-slate-400">{{ totalStorageHint }}</div>
+                        </div>
+                        <div class="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
+                            <div class="text-[10px] font-black uppercase tracking-widest text-slate-400">节点在线率</div>
+                            <div class="mt-3 text-3xl font-black text-slate-800">{{ onlineRate }}%</div>
+                            <div class="mt-1 text-[10px] text-slate-400">在线 {{ nodeStats.online }}/{{ nodeStats.total }} · 监测中 {{ nodeStats.testing }}</div>
+                        </div>
+                        <div class="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
+                            <div class="text-[10px] font-black uppercase tracking-widest text-slate-400">今日还原演练</div>
+                            <div class="mt-3 text-2xl font-black" :class="restoreDrillState.tone">{{ restoreDrillState.label }}</div>
+                            <div class="mt-1 text-[10px] text-slate-400">日期 {{ restoreDrillDate }}</div>
+                            <div class="mt-4 flex gap-2">
+                                <button @click="markRestoreDrill('success')" class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest border border-emerald-100 text-emerald-600 hover:bg-emerald-50 transition">标记成功</button>
+                                <button @click="markRestoreDrill('failed')" class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest border border-red-100 text-red-600 hover:bg-red-50 transition">标记失败</button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="grid gap-4 lg:grid-cols-2">
+                        <div class="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
+                            <div class="flex items-center justify-between">
+                                <h3 class="text-sm font-black text-slate-700">业务系统概览</h3>
+                                <button @click="testAllNodes" class="text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-blue-600 transition">刷新状态</button>
+                            </div>
+                            <div class="mt-4 space-y-2">
+                                <div v-for="g in groupSummaries" :key="g.name" class="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3">
+                                    <div class="min-w-0">
+                                        <div class="text-xs font-bold text-slate-700 truncate">{{ g.name }}</div>
+                                        <div class="text-[10px] text-slate-400">节点 {{ g.total }}</div>
+                                    </div>
+                                    <div class="text-[10px] font-black" :class="g.total > 0 && g.online === g.total ? 'text-emerald-600' : (g.online === 0 && g.total > 0 ? 'text-red-500' : 'text-slate-400')">
+                                        在线 {{ g.online }}/{{ g.total }}
+                                    </div>
+                                </div>
+                                <div v-if="groupSummaries.length === 0" class="text-[10px] text-slate-400">暂无分组</div>
+                            </div>
+                        </div>
+
+                        <div class="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
+                            <div class="flex items-center justify-between">
+                                <h3 class="text-sm font-black text-slate-700">风险关注</h3>
+                                <span class="text-[10px] font-black text-slate-400">离线 {{ nodeStats.offline }}</span>
+                            </div>
+                            <div class="mt-4 space-y-2">
+                                <div v-if="offlineNodes.length === 0" class="text-[10px] text-slate-400">暂无离线节点</div>
+                                <div v-for="n in offlineNodes.slice(0, 5)" :key="n.key" class="flex items-center justify-between rounded-xl bg-red-50/40 px-4 py-3">
+                                    <div class="min-w-0">
+                                        <div class="text-xs font-bold text-slate-700 truncate">{{ n.name }}</div>
+                                        <div class="text-[10px] text-slate-400 truncate">{{ n.group }}</div>
+                                    </div>
+                                    <span class="text-[10px] font-black text-red-500">离线</span>
+                                </div>
+                                <div v-if="offlineNodes.length > 5" class="text-[10px] text-slate-400">还有 {{ offlineNodes.length - 5 }} 个离线节点</div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <h3 class="text-sm font-black text-slate-700">每日备份状态</h3>
+                                <div class="text-[10px] font-black text-slate-400">来源 {{ dailyBackupSource }}</div>
+                            </div>
+                        </div>
+                        <div v-if="dailyBackupTableRows.length === 0" class="mt-4 text-[10px] text-slate-400">暂无每日备份状态</div>
+                        <div v-else class="mt-4 overflow-hidden rounded-2xl border border-slate-100">
+                            <table class="w-full text-left">
+                                <thead class="bg-slate-50/80 border-b">
+                                    <tr class="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                                        <th class="px-4 py-3">业务</th>
+                                        <th class="px-3 py-3">环境</th>
+                                        <th class="px-3 py-3">备份状态</th>
+                                        <th class="px-3 py-3">备份时间</th>
+                                        <th class="px-3 py-3">备份大小</th>
+                                        <th class="px-3 py-3">校验状态</th>
+                                        <th class="px-3 py-3">校验时间</th>
+                                        <th class="px-3 py-3">校验汇总</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-slate-50">
+                                    <tr v-for="row in dailyBackupTableRows" :key="row.biz" class="text-[10px] text-slate-600">
+                                        <td class="px-4 py-3 font-bold text-slate-700">{{ row.biz }}</td>
+                                        <td class="px-3 py-3">{{ row.env }}</td>
+                                        <td class="px-3 py-3 font-bold" :class="row.backupTone">{{ row.backupStatus }}</td>
+                                        <td class="px-3 py-3">{{ row.backupTime }}</td>
+                                        <td class="px-3 py-3">{{ row.backupSize }}</td>
+                                        <td class="px-3 py-3 font-bold" :class="row.verifyTone">{{ row.verifyStatus }}</td>
+                                        <td class="px-3 py-3">{{ row.verifyTime }}</td>
+                                        <td class="px-3 py-3">{{ row.verifySummary }}</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                </div>
+                <div v-else>
+                <div v-if="isLoading" class="absolute inset-0 z-20 bg-white/60 backdrop-blur-[1px] flex items-center justify-center transition-all">
+                    <div class="flex flex-col items-center">
+                        <div class="w-10 h-10 border-4 border-blue-100 border-t-blue-600 rounded-full animate-spin"></div>
+                        <span class="text-[10px] font-black text-blue-600 mt-4 tracking-widest uppercase text-center">正在检索资源...</span>
+                    </div>
+                </div>
+
+                <div class="rounded-3xl border border-slate-100 overflow-hidden shadow-sm">
+                    <table class="w-full text-left">
+                        <thead class="bg-slate-50/80 sticky top-0 z-10">
+                            <tr class="text-[10px] font-black text-slate-400 uppercase tracking-widest border-b">
+                                <th class="px-6 py-4 w-10">
+                                    <input type="checkbox" :checked="allSelected" @change="toggleAllSelection" class="rounded border-slate-300 text-blue-600">
+                                </th>
+                                <th class="px-2 py-4 cursor-pointer hover:text-blue-600 transition" @click="toggleSort('name')">名称 {{ sort.key==='name'?(sort.order==='asc'?'↑':'↓'):'' }}</th>
+                                <th class="px-8 py-4 cursor-pointer hover:text-blue-600 transition" @click="toggleSort('date')">最后修改</th>
+                                <th class="px-8 py-4 text-right cursor-pointer hover:text-blue-600 transition" @click="toggleSort('size_bytes')">大小</th>
+                                <th class="px-8 py-4 text-right">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-50">
+                            <tr v-for="f in filteredFiles" :key="f.name" 
+                                @contextmenu.prevent="showContextMenu($event, f)"
+                                class="group hover:bg-blue-50/30 transition-colors">
+                                <td class="px-6 py-4">
+                                    <input type="checkbox" v-model="selectedFileNames" :value="f.name" class="rounded border-slate-300">
+                                </td>
+                                <td class="px-2 py-4 flex items-center min-w-0">
+                                    <span class="mr-4 text-xl opacity-60 flex-shrink-0">{{ f.is_dir ? '目录' : getFileIcon(f.name) }}</span>
+                                    <button v-if="f.is_dir" @click="enterDir(f.name)" class="font-bold text-slate-700 hover:text-blue-600 transition truncate hover:underline underline-offset-4" v-html="highlight(f.name)"></button>
+                                    <span v-else class="text-slate-600 font-medium truncate" v-html="highlight(f.name)"></span>
+                                </td>
+                                <td class="px-8 py-4 text-[11px] font-mono text-slate-400">{{ f.date }}</td>
+                                <td class="px-8 py-4 text-[11px] text-right text-slate-400 uppercase">{{ f.size }}</td>
+                                <td class="px-8 py-4 text-right relative">
+                                    <div class="flex justify-end gap-2">
+                                        <button v-if="!f.is_dir" @click.stop="viewFile(f.name)" class="hidden md:block px-3 py-1.5 bg-white border rounded-lg text-[10px] font-black hover:bg-slate-50 transition shadow-sm">预览</button>
+                                        <button @click.stop="showActionMenu($event, f)" class="p-1.5 hover:bg-blue-100 rounded-full text-slate-400 hover:text-blue-600 transition">
+                                            <span class="text-lg leading-none">...</span>
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                </div>
+            </div>
+
+            <transition name="toast">
+                <div v-if="dlTask.show" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[200] flex items-center justify-center p-4">
+                    <div class="bg-white rounded-[2.5rem] p-10 w-full max-w-md shadow-2xl text-center">
+                        <div class="inline-flex p-5 bg-blue-50 rounded-3xl mb-5 text-4xl">打包</div>
+                        <h3 class="text-xl font-black text-slate-800 tracking-tight">打包任务进行中</h3>
+                        <p class="text-slate-400 text-[10px] font-black uppercase tracking-widest mt-2">{{ dlTask.statusText }}</p>
+                        <div class="relative h-4 bg-slate-100 rounded-full overflow-hidden my-6">
+                            <div class="absolute inset-y-0 left-0 bg-blue-600 transition-all duration-500" :style="{ width: dlTask.percent + '%' }"></div>
+                        </div>
+                        <button v-if="dlTask.percent === 100" @click="dlTask.show = false" class="w-full bg-slate-900 text-white py-4 rounded-2xl font-black text-xs uppercase">关闭</button>
+                    </div>
+                </div>
+            </transition>
+
+            <transition name="toast">
+                <div v-if="selectedFileNames.length > 0 && !dlTask.show" class="fixed bottom-10 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-md text-white px-8 py-4 rounded-3xl shadow-2xl flex items-center gap-8 z-[60]">
+                    <span class="text-[10px] font-black uppercase text-blue-400">已选 {{ selectedFileNames.length }} 项</span>
+                    <button @click="batchDownload" class="text-[10px] font-black hover:text-blue-400 transition uppercase">打包下载 (ZIP)</button>
+                    <button @click="selectedFileNames = []" class="text-[10px] font-black hover:text-red-400 transition uppercase">取消</button>
+                </div>
+            </transition>
+
+            <transition name="toast">
+                <div v-if="menu.show" 
+                    :style="{ left: menu.x + 'px', top: menu.y + 'px' }" 
+                    @click.stop 
+                    class="fixed context-menu bg-white rounded-2xl py-2 w-52 shadow-2xl border border-slate-100 z-[1000]">
+                    
+                    <div class="px-4 py-2 text-[9px] font-black text-slate-300 uppercase truncate border-b mb-1 flex justify-between items-center">
+                        <span class="truncate pr-2">{{ menu.file.name }}</span>
+                        <span>{{ menu.file.is_dir ? '目录' : '文件' }}</span>
+                    </div>
+
+                    <button v-if="!menu.file.is_dir" @click="handleAction('view')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-blue-50 flex items-center gap-2 transition-colors">
+                        <span>预览</span> 预览内容
+                    </button>
+                    
+                    <button v-if="!menu.file.is_dir" @click="handleAction('download')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-blue-50 flex items-center gap-2 transition-colors">
+                        <span>下载</span> 直接下载
+                    </button>
+
+                    <button v-if="menu.file.is_dir" @click="handleAction('zip')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-blue-50 flex items-center gap-2 transition-colors font-bold text-blue-600">
+                        <span>打包</span> 打包下载目录
+                    </button>
+
+                    <button @click="handleAction('copy')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-blue-50 flex items-center gap-2 transition-colors">
+                        <span>链接</span> 复制直链
+                    </button>
+                    
+                    <div class="border-t border-slate-50 mt-1 pt-1">
+                        <button @click="closeContextMenu" class="w-full text-left px-4 py-2 text-[10px] text-slate-400 hover:text-red-500 transition-colors uppercase">取消</button>
+                    </div>
+                </div>
+            </transition>
+        </main>
+
+        <div v-if="config.show" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[120] flex items-center justify-center p-6">
+            <div class="bg-white rounded-[2rem] shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col">
+                <div class="flex items-center justify-between px-6 py-4 border-b">
+                    <div>
+                        <h3 class="text-lg font-black text-slate-800">配置中心</h3>
+                        <p class="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-1">数据源配置</p>
+                    </div>
+                    <button @click="closeConfig" class="text-slate-400 hover:text-slate-900 text-2xl">×</button>
+                </div>
+                <div class="p-6 overflow-y-auto max-h-[70vh] space-y-8 pr-2">
+                    <section class="space-y-4">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h4 class="text-xs font-black uppercase tracking-widest text-slate-400">业务系统</h4>
+                            <button @click="addConfigGroup" class="ml-auto px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest border border-slate-200 text-slate-500 hover:text-blue-600 hover:border-blue-200 transition">新增分组</button>
+                        </div>
+                        <div v-if="data.groups.length === 0" class="text-[10px] text-slate-400">暂无分组</div>
+                        <div v-for="(group, gIdx) in data.groups" :key="group.name + gIdx" class="rounded-2xl border border-slate-100 p-4 space-y-3">
+                            <div class="flex items-center gap-2">
+                                <input v-model="group.name" class="flex-1 border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 ring-blue-500/10" placeholder="分组名称">
+                                <button @click="addConfigNode(gIdx)" class="px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border border-slate-200 text-slate-500 hover:text-blue-600 hover:border-blue-200 transition">添加节点</button>
+                                <button @click="removeGroup(gIdx)" class="px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border border-red-100 text-red-500 hover:bg-red-50 transition">删除</button>
+                            </div>
+                            <div v-if="!group.nodes || group.nodes.length === 0" class="text-[10px] text-slate-400">暂无节点</div>
+                            <div v-for="(node, nIdx) in group.nodes" :key="node.url + nIdx" class="grid gap-2 md:grid-cols-[1fr_1.6fr_0.9fr_1fr_auto] items-center">
+                                <input v-model="node.name" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="名称">
+                                <input v-model="node.url" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="URL">
+                                <input v-model="node.env" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="环境">
+                                <input v-model="node.owner" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="负责人">
+                                <button @click="removeNode(gIdx, nIdx)" class="px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border border-red-100 text-red-500 hover:bg-red-50 transition">移除</button>
+                            </div>
+                        </div>
+                    </section>
+                    <section class="space-y-4">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h4 class="text-xs font-black uppercase tracking-widest text-slate-400">每日备份状态数据源</h4>
+                            <span class="text-[10px] font-black" :class="backupStatusHint.tone">{{ backupStatusHint.text }}</span>
+                            <button @click="addBackupSource" class="ml-auto px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest border border-slate-200 text-slate-500 hover:text-blue-600 hover:border-blue-200 transition">新增数据源</button>
+                        </div>
+                        <div v-if="backupStatusSources.length === 0" class="text-[10px] text-slate-400">暂无数据源</div>
+                        <div v-for="(source, sIdx) in backupStatusSources" :key="`backup-source-${sIdx}`" class="rounded-2xl border border-slate-100 p-4 space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="text-[10px] font-black uppercase tracking-widest text-slate-400">数据源 {{ sIdx + 1 }}</div>
+                                <button @click="removeBackupSource(sIdx)" class="px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border border-red-100 text-red-500 hover:bg-red-50 transition">移除</button>
+                            </div>
+                            <div class="grid gap-3">
+                                <input v-model="source.url" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="URL (Nginx 暴露)">
+                                <input v-model="source.file" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="本地 JSONL 路径">
+                                <div class="grid gap-3 md:grid-cols-2">
+                                    <input v-model="source.env" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="环境标签">
+                                    <input v-model.number="source.max_items" type="number" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="最大条数">
+                                </div>
+                                <input v-model.number="source.timeout" type="number" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="读取超时(秒)">
+                            </div>
+                        </div>
+                    </section>
+                </div>
+                <div class="px-6 py-4 border-t flex justify-end gap-2">
+                    <button @click="closeConfig" class="px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest border border-slate-200 text-slate-500 hover:text-slate-700 transition">取消</button>
+                    <button @click="saveConfig" class="px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest bg-slate-900 text-white hover:bg-slate-800 transition">保存配置</button>
+                </div>
+            </div>
+        </div>
+
+        <div v-if="preview.show" class="fixed inset-0 bg-slate-950/95 backdrop-blur-md z-[100] flex flex-col p-8">
+            <div class="flex justify-between items-center mb-6">
+                <div>
+                    <h3 class="text-white font-bold text-xl">{{ preview.filename }}</h3>
+                    <p class="text-[10px] text-blue-400 font-black mt-1 uppercase tracking-widest">预览模式</p>
+                </div>
+                <div class="flex gap-4">
+                    <button @click="copyText(preview.content)" class="px-6 py-2 bg-slate-800 text-white rounded-xl font-black text-xs hover:bg-slate-700 transition">复制全文</button>
+                    <button @click="preview.show = false" class="px-6 py-2 bg-white text-slate-900 rounded-xl font-black text-xs hover:bg-blue-500 hover:text-white transition shadow-xl">关闭窗口</button>
+                </div>
+            </div>
+            <div class="flex-1 bg-black/40 rounded-3xl p-6 overflow-auto border border-white/10 shadow-inner">
+                <pre class="text-blue-100 font-mono text-xs leading-relaxed selection:bg-blue-500">{{ preview.content }}</pre>
+            </div>
+        </div>
+
+        <transition-group name="toast" tag="div" class="fixed bottom-6 right-6 z-[200] space-y-2">
+            <div v-for="t in toasts" :key="t.id" :class="['px-6 py-3 rounded-2xl shadow-2xl text-[10px] font-black uppercase text-white', t.type==='err'?'bg-red-500':'bg-slate-900']">
+                {{ t.msg }}
+            </div>
+        </transition-group>
+    </div>
+
+    <script>
+        const API_BASE = "http://localhost:8002";
+        const { createApp } = Vue;
+        
+        const app = createApp({
+            components: { 'draggable': window.vuedraggable },
+            data() {
+                return {
+                    data: { groups: [] }, currentNode: null, currentPath: '', files: [], search: '', 
+                    sort: { key: 'name', order: 'asc' },
+                    form: { name: '', url: '' },
+                    preview: { show: false, filename: '', content: '' },
+                    isLoading: false, toasts: [],
+                    selectedFileNames: [], 
+                    menu: { show: false, x: 0, y: 0, file: null },
+                    dlTask: { show: false, percent: 0, statusText: '', taskId: null },
+                    config: { show: false }
+                }
+            },
+            computed: {
+                pathSegments() { return this.currentPath.split('/').filter(x => x); },
+                filteredFiles() {
+                    let list = Array.isArray(this.files) ? [...this.files] : [];
+                    list = list.filter(item => this.isRelevantEntry(item));
+                    if (this.search) {
+                        const kws = this.search.toLowerCase().split(/\s+/).filter(k => k);
+                        list = list.filter(f => kws.every(kw => f.name.toLowerCase().includes(kw)));
+                    }
+                    return list.sort((a, b) => this.sortFn(a, b));
+                },
+                allSelected() { return this.filteredFiles.length > 0 && this.selectedFileNames.length === this.filteredFiles.length; },
+                nodeStats() {
+                    const stats = { total: 0, online: 0, offline: 0, testing: 0 };
+                    const groups = Array.isArray(this.data.groups) ? this.data.groups : [];
+                    groups.forEach(group => {
+                        const nodes = Array.isArray(group.nodes) ? group.nodes : [];
+                        nodes.forEach(node => {
+                            stats.total += 1;
+                            if (node.status === 'online') stats.online += 1;
+                            else if (node.status === 'testing') stats.testing += 1;
+                            else stats.offline += 1;
+                        });
+                    });
+                    return stats;
+                },
+                onlineRate() {
+                    if (this.nodeStats.total === 0) return 0;
+                    return Math.round((this.nodeStats.online / this.nodeStats.total) * 100);
+                },
+                groupSummaries() {
+                    const groups = Array.isArray(this.data.groups) ? this.data.groups : [];
+                    return groups.map(group => {
+                        const nodes = Array.isArray(group.nodes) ? group.nodes : [];
+                        const online = nodes.filter(n => n.status === 'online').length;
+                        return { name: group.name, total: nodes.length, online };
+                    });
+                },
+                offlineNodes() {
+                    const groups = Array.isArray(this.data.groups) ? this.data.groups : [];
+                    const list = [];
+                    groups.forEach(group => {
+                        const nodes = Array.isArray(group.nodes) ? group.nodes : [];
+                        nodes.forEach(node => {
+                            if (node.status !== 'online' && node.status !== 'testing') {
+                                list.push({ key: `${group.name}-${node.url || node.name}`, name: node.name || node.url, group: group.name, url: node.url });
+                            }
+                        });
+                    });
+                    return list;
+                },
+                totalStorageDisplay() {
+                    const dashboard = this.data.dashboard || {};
+                    const value = dashboard.total_storage_gb;
+                    if (value === null || value === undefined || value === '') return '未配置';
+                    const num = Number(value);
+                    if (Number.isFinite(num)) return `${num.toFixed(2)} GB`;
+                    return String(value);
+                },
+                totalStorageHint() {
+                    const dashboard = this.data.dashboard || {};
+                    const value = dashboard.total_storage_gb;
+                    return value === null || value === undefined || value === '' ? '可在配置中填写总存储容量' : '已设置';
+                },
+                restoreDrillState() {
+                    const drill = (this.data.dashboard && this.data.dashboard.restore_drill) ? this.data.dashboard.restore_drill : {};
+                    const status = drill.status || 'unknown';
+                    if (status === 'success') return { label: '已通过', tone: 'text-emerald-600' };
+                    if (status === 'failed') return { label: '失败', tone: 'text-red-600' };
+                    return { label: '未记录', tone: 'text-slate-400' };
+                },
+                restoreDrillDate() {
+                    const drill = (this.data.dashboard && this.data.dashboard.restore_drill) ? this.data.dashboard.restore_drill : {};
+                    return drill.date || '-';
+                },
+                backupStatusSources() {
+                    const dashboard = this.data.dashboard || {};
+                    return Array.isArray(dashboard.backup_status_sources) ? dashboard.backup_status_sources : [];
+                },
+                backupStatusHint() {
+                    const status = (this.data.dashboard && this.data.dashboard.backup_status_status) ? this.data.dashboard.backup_status_status : {};
+                    if (status.status === 'ok') return { text: status.message || '读取成功', tone: 'text-emerald-600' };
+                    if (status.status === 'partial') return { text: status.message || '部分可用', tone: 'text-amber-600' };
+                    if (status.status === 'empty') return { text: status.message || '无有效数据', tone: 'text-amber-500' };
+                    if (status.status === 'error') return { text: status.message || '数据源不可用', tone: 'text-red-500' };
+                    if (status.status === 'unset') return { text: status.message || '未配置数据源', tone: 'text-slate-400' };
+                    return { text: status.message || '未读取', tone: 'text-slate-400' };
+                },
+
+                dailyBackupSource() {
+                    const dashboard = this.data.dashboard || {};
+                    const status = (this.data.dashboard && this.data.dashboard.backup_status_status) ? this.data.dashboard.backup_status_status : {};
+                    if (Array.isArray(status.sources) && status.sources.length > 1) return `多数据源 (${status.sources.length})`;
+                    if (Array.isArray(dashboard.backup_status_sources) && dashboard.backup_status_sources.length > 1) {
+                        return `多数据源 (${dashboard.backup_status_sources.length})`;
+                    }
+                    if (status.source === 'url') return 'URL';
+                    if (status.source === 'file') return '文件';
+                    if (status.status === 'unset') return '未配置';
+                    if (Array.isArray(dashboard.backup_status_sources) && dashboard.backup_status_sources.length === 1) {
+                        const one = dashboard.backup_status_sources[0] || {};
+                        if (one.url) return 'URL';
+                        if (one.file) return '文件';
+                    }
+                    return status.source || '未知';
+                },
+                dailyBackupTableRows() {
+                    const dashboard = this.data.dashboard || {};
+                    const sources = Array.isArray(dashboard.backup_status_sources) ? dashboard.backup_status_sources : [];
+                    const defaultEnv = sources.length ? (sources[0].env || '') : ((dashboard.backup_status && dashboard.backup_status.env) ? dashboard.backup_status.env : '');
+                    let items = [];
+                    if (Array.isArray(dashboard.daily_backup)) {
+                        items = this.normalizeDailyCards(dashboard.daily_backup, defaultEnv);
+                    } else if (typeof dashboard.daily_backup_raw === 'string') {
+                        items = this.parseDailyBackupText(dashboard.daily_backup_raw, defaultEnv);
+                    }
+                    const map = new Map();
+                    const pickLatest = (current, candidate) => {
+                        if (!current) return candidate;
+                        const currentKey = this.timeToKey(this.getDailyTime(current) || current.time || '');
+                        const candidateKey = this.timeToKey(this.getDailyTime(candidate) || candidate.time || '');
+                        return candidateKey >= currentKey ? candidate : current;
+                    };
+                    items.forEach(card => {
+                        const biz = this.extractDailyBiz(card) || 'unknown';
+                        const entry = map.get(biz) || { biz, env: '', backup: null, verify: null };
+                        if (card.env && !entry.env) entry.env = card.env;
+                        if (this.isVerifyCard(card)) {
+                            entry.verify = pickLatest(entry.verify, card);
+                        } else {
+                            entry.backup = pickLatest(entry.backup, card);
+                        }
+                        map.set(biz, entry);
+                    });
+                    const rows = [];
+                    map.forEach(entry => {
+                        const backup = entry.backup;
+                        const verify = entry.verify;
+                        const backupStatus = backup ? this.getDailyStatusLabel(backup) : '-';
+                        const verifyStatus = verify ? this.getDailyStatusLabel(verify) : '-';
+                        rows.push({
+                            biz: entry.biz,
+                            env: entry.env || '-',
+                            backupStatus,
+                            backupTone: this.getDailyStatusTone(backupStatus),
+                            backupTime: backup ? this.getDailyTime(backup) : '-',
+                            backupSize: backup ? this.getDailySize(backup) : '-',
+                            verifyStatus,
+                            verifyTone: this.getDailyStatusTone(verifyStatus),
+                            verifyTime: verify ? this.getDailyTime(verify) : '-',
+                            verifySummary: verify ? this.getDailySummary(verify) : '-'
+                        });
+                    });
+                    return rows.sort((a, b) => a.biz.localeCompare(b.biz));
+                }
+            },
+            methods: {
+                notify(msg, type = 'info') {
+                    const id = Date.now();
+                    this.toasts.push({ id, msg, type });
+                    setTimeout(() => { this.toasts = this.toasts.filter(t => t.id !== id); }, 3000);
+                },
+                ensureDashboard(target) {
+                    const data = target || this.data;
+                    if (!data.dashboard || typeof data.dashboard !== 'object') data.dashboard = {};
+                    const dashboard = data.dashboard;
+                    const legacy = (dashboard.backup_status && typeof dashboard.backup_status === 'object') ? dashboard.backup_status : {};
+                    if (!Array.isArray(dashboard.backup_status_sources)) {
+                        dashboard.backup_status_sources = [Object.assign({}, legacy)];
+                    }
+                    dashboard.backup_status_sources = dashboard.backup_status_sources.filter(source => source && typeof source === 'object');
+                    dashboard.backup_status_sources.forEach(source => {
+                        if (source.url === undefined) source.url = '';
+                        if (source.file === undefined) source.file = '';
+                        if (source.env === undefined) source.env = '';
+                        if (source.max_items === undefined) source.max_items = 200;
+                        if (source.timeout === undefined) source.timeout = 6;
+                    });
+                    if (dashboard.backup_status_sources.length > 0) {
+                        const head = dashboard.backup_status_sources[0];
+                        dashboard.backup_status = {
+                            url: head.url || '',
+                            file: head.file || '',
+                            env: head.env || '',
+                            max_items: head.max_items === undefined ? 200 : head.max_items,
+                            timeout: head.timeout === undefined ? 6 : head.timeout
+                        };
+                    } else {
+                        if (!dashboard.backup_status || typeof dashboard.backup_status !== 'object') dashboard.backup_status = {};
+                        if (dashboard.backup_status.url === undefined) dashboard.backup_status.url = '';
+                        if (dashboard.backup_status.file === undefined) dashboard.backup_status.file = '';
+                        if (dashboard.backup_status.env === undefined) dashboard.backup_status.env = '';
+                        if (dashboard.backup_status.max_items === undefined) dashboard.backup_status.max_items = 200;
+                        if (dashboard.backup_status.timeout === undefined) dashboard.backup_status.timeout = 6;
+                    }
+                    if (!dashboard.restore_drill || typeof dashboard.restore_drill !== 'object') dashboard.restore_drill = {};
+                    if (dashboard.restore_drill.date === undefined) dashboard.restore_drill.date = '';
+                    if (dashboard.restore_drill.status === undefined) dashboard.restore_drill.status = 'unknown';
+                    if (dashboard.restore_drill.note === undefined) dashboard.restore_drill.note = '';
+                    if (dashboard.total_storage_gb === undefined) dashboard.total_storage_gb = null;
+                },
+                getTodayString() {
+                    const now = new Date();
+                    const y = now.getFullYear();
+                    const m = String(now.getMonth() + 1).padStart(2, '0');
+                    const d = String(now.getDate()).padStart(2, '0');
+                    return `${y}-${m}-${d}`;
+                },
+                isArchiveOrLog(name) {
+                    const lower = String(name || '').toLowerCase();
+                    if (lower.endsWith('.log')) return true;
+                    const archives = ['.zip', '.gz', '.tgz', '.tar', '.tar.gz', '.tar.bz2', '.bz2', '.xz', '.7z', '.rar'];
+                    return archives.some(ext => lower.endsWith(ext));
+                },
+                isRelevantEntry(entry) {
+                    if (!entry || !entry.name) return false;
+                    if (entry.is_dir) return false;
+                    return this.isArchiveOrLog(entry.name);
+                },
+                maskDailyLine(line) {
+                    const value = String(line || '');
+                    if (/https?:\/\/\S+/.test(value)) return value.replace(/https?:\/\/\S+/, '已配置');
+                    return value;
+                },
+                extractDailyLineValue(lines, labels) {
+                    if (!Array.isArray(lines)) return '';
+                    for (const line of lines) {
+                        for (const label of labels) {
+                            if (line.startsWith(label)) return line.slice(label.length).trim();
+                        }
+                    }
+                    return '';
+                },
+                extractDailyBiz(card) {
+                    if (card && card.biz) return card.biz;
+                    const fromLine = this.extractDailyLineValue(card.lines, ["业务:", "biz:"]);
+                    if (fromLine) return fromLine;
+                    if (card && typeof card.title === 'string') {
+                        const match = card.title.match(/[:：]\s*(.+)$/);
+                        if (match && match[1]) return match[1].trim();
+                    }
+                    return '';
+                },
+                isVerifyCard(card) {
+                    if (card && card.type) return card.type === 'verify';
+                    return !!(card && card.title && card.title.includes("校验"));
+                },
+                getDailyStatusLabel(card) {
+                    if (card && card.success === true) return "成功";
+                    if (card && card.success === false) return "失败";
+                    if (card && typeof card.failed === 'number' && card.failed > 0) return "失败";
+                    const text = [card.title, ...(card.lines || [])].join(' ');
+                    if (text.includes("失败")) return "失败";
+                    if (text.includes("成功")) return "成功";
+                    return "-";
+                },
+                getDailyStatusTone(status) {
+                    if (status === "成功") return "text-emerald-600";
+                    if (status === "失败") return "text-red-600";
+                    return "text-slate-400";
+                },
+                getDailyTime(card) {
+                    const fromLine = this.extractDailyLineValue(card.lines, ["时间:", "time:"]);
+                    return fromLine || card.time || "";
+                },
+                formatBytes(num) {
+                    const n = Number(num);
+                    if (!Number.isFinite(n) || n <= 0) return "";
+                    const gb = n / (1024 ** 3);
+                    if (gb >= 1) return `${gb.toFixed(2)} GB`;
+                    const mb = n / (1024 ** 2);
+                    return `${mb.toFixed(2)} MB`;
+                },
+                getDailySize(card) {
+                    if (card && card.tar_size !== undefined) return this.formatBytes(card.tar_size);
+                    const fromLine = this.extractDailyLineValue(card.lines, ["文件大小:", "file_size:"]);
+                    return fromLine || "";
+                },
+                getDailySummary(card) {
+                    if (card && card.total !== undefined) {
+                        const ok = card.success_count !== undefined ? card.success_count : 0;
+                        const failed = card.failed !== undefined ? card.failed : 0;
+                        return `总计: ${card.total} | 成功: ${ok} | 失败: ${failed}`;
+                    }
+                    const fromLine = this.extractDailyLineValue(card.lines, ["总计:", "total:"]);
+                    return fromLine || "";
+                },
+                timeToKey(value) {
+                    const text = String(value || '').trim();
+                    if (!text) return '';
+                    const match = text.match(/(\d{4}-\d{2}-\d{2})?\s*(\d{2}):(\d{2})(?::(\d{2}))?/);
+                    if (!match) return text;
+                    const date = match[1] || "0000-00-00";
+                    const sec = match[4] || "00";
+                    return `${date} ${match[2]}:${match[3]}:${sec}`;
+                },
+                getDailyCardTone(title, lines, item) {
+                    if (item && typeof item.failed === 'number' && item.failed > 0) return "text-red-600";
+                    const text = [title, ...(lines || [])].join(' ');
+                    if (text.includes("失败")) return "text-red-600";
+                    if (text.includes("成功")) return "text-emerald-600";
+                    return "text-slate-700";
+                },
+                normalizeDailyCards(items, defaultEnv) {
+                    const cards = [];
+                    items.forEach((item, idx) => {
+                        if (!item) return;
+                        const env = item.env || defaultEnv || "";
+                        const time = item.time || item.slot || "";
+                        let title = item.title || item.event || item.name || "备份状态";
+                        if (item.type === 'backup' && item.name && !item.title) title = `备份完成通知: ${item.name}`;
+                        if (item.type === 'verify' && !item.title) title = item.status === 'failed' ? "校验失败" : "校验成功";
+                        if (item.type === 'summary' && !item.title) title = "备份状态汇总";
+
+                        let lines = [];
+                        if (Array.isArray(item.lines)) {
+                            lines = item.lines.map(l => this.maskDailyLine(l));
+                        } else {
+                            if (item.start_time) lines.push(`备份启动时间: ${item.start_time}`);
+                            if (item.duration) lines.push(`备份耗时: ${item.duration}`);
+                            if (item.business) lines.push(`业务: ${item.business}`);
+                            if (item.total !== undefined) {
+                                const success = item.success !== undefined ? item.success : 0;
+                                const failed = item.failed !== undefined ? item.failed : 0;
+                                lines.push(`总计: ${item.total} | 成功: ${success} | 失败: ${failed}`);
+                            }
+                            if (item.cost) lines.push(`耗时: ${item.cost}`);
+                            if (item.timestamp) lines.push(`时间: ${item.timestamp}`);
+                            if (item.window_minutes) lines.push(`统计窗口: 最近 ${item.window_minutes} 分钟`);
+                            if (Array.isArray(item.history) && item.history.length) {
+                                lines.push("历史备份信息:");
+                                item.history.forEach(h => {
+                                    if (!h) return;
+                                    const name = h.filename || h.name || "";
+                                    const size = h.size || h.file_size || "";
+                                    if (name || size) lines.push(`文件名: ${name}, 文件大小: ${size}`);
+                                });
+                            }
+                            if (Array.isArray(item.latest) && item.latest.length) {
+                                lines.push("最新状态:");
+                                item.latest.forEach(l => {
+                                    if (!l) return;
+                                    const name = l.name || "";
+                                    const status = l.status || "";
+                                    const size = l.size || "";
+                                    const when = l.time || l.timestamp || "";
+                                    const segs = [name, status, size].filter(Boolean).join(" | ");
+                                    lines.push(when ? `${segs} | 时间: ${when}` : segs);
+                                });
+                            }
+                            if (item.download_url) lines.push(`下载链接: ${item.download_url}`);
+                            lines = lines.map(l => this.maskDailyLine(l));
+                        }
+
+                        const tone = this.getDailyCardTone(title, lines, item);
+                        const card = {
+                            id: `${env}-${time}-${idx}`,
+                            env,
+                            time,
+                            title,
+                            lines,
+                            tone
+                        };
+                        if (item.type) card.type = item.type;
+                        if (item.biz) card.biz = item.biz;
+                        if (item.success !== undefined) card.success = item.success;
+                        if (item.failed !== undefined) card.failed = item.failed;
+                        if (item.total !== undefined) card.total = item.total;
+                        if (item.tar_size !== undefined) card.tar_size = item.tar_size;
+                        if (item.success_count !== undefined) card.success_count = item.success_count;
+                        if (item.cost !== undefined) card.cost = item.cost;
+                        cards.push(card);
+                    });
+                    return cards;
+                },
+                parseDailyBackupText(raw, defaultEnv) {
+                    const text = typeof raw === 'string' ? raw : '';
+                    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+                    let env = defaultEnv || "";
+                    let time = "";
+                    const cards = [];
+                    let current = null;
+                    let idx = 0;
+
+                    const flush = () => {
+                        if (!current) return;
+                        current.lines = current.lines.map(l => this.maskDailyLine(l));
+                        current.tone = this.getDailyCardTone(current.title, current.lines);
+                        current.id = `raw-${env}-${time}-${idx++}`;
+                        cards.push(current);
+                        current = null;
+                    };
+
+                    lines.forEach(line => {
+                        if (/^\d{2}:\d{2}$/.test(line)) {
+                            flush();
+                            time = line;
+                            return;
+                        }
+                        if (this.isDailyEnvLine(line)) {
+                            env = line;
+                            return;
+                        }
+                        if (line.startsWith("备份完成通知") || line.startsWith("校验成功") || line.startsWith("校验失败") || line.startsWith("备份状态汇总")) {
+                            flush();
+                            current = { env, time, title: line, lines: [] };
+                            return;
+                        }
+                        if (!current) {
+                            current = { env, time, title: line, lines: [] };
+                            return;
+                        }
+                        current.lines.push(line);
+                    });
+                    flush();
+                    return cards;
+                },
+                isDailyEnvLine(line) {
+                    return /^[A-Za-z][A-Za-z0-9_-]{1,20}$/.test(line);
+                },
+                getFileIcon(name) {
+                    const ext = name.split('.').pop().toLowerCase();
+                    const map = { sql: 'SQL', db: 'DB', zip: 'ZIP', gz: 'GZ', log: 'LOG' };
+                    return map[ext] || 'FILE';
+                },
+                sortFn(a, b) {
+                    let mod = this.sort.order === 'asc' ? 1 : -1;
+                    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+                    return a[this.sort.key] > b[this.sort.key] ? mod : -mod;
+                },
+                highlight(text) {
+                    if (!this.search) return text;
+                    const kws = this.search.toLowerCase().split(/\s+/).filter(k => k);
+                    const re = new RegExp(`(${kws.join('|')})`, "gi");
+                    return text.replace(re, '<span class="highlight">$1</span>');
+                },
+                async init() {
+                    try {
+                        const res = await fetch(`${API_BASE}/api/data`);
+                        const d = await res.json();
+                        this.ensureDashboard(d);
+                        d.groups = Array.isArray(d.groups) ? d.groups : [];
+                        d.groups.forEach(g => { g._editing = false; g._collapsed = false; if(g.nodes) g.nodes.forEach(n => n._editing = false); });
+                        this.data = d;
+                    } catch (e) { this.notify("加载失败", "err"); }
+                },
+                async saveToBackend() {
+                    const cleanData = JSON.parse(JSON.stringify(this.data));
+                    this.ensureDashboard(cleanData);
+                    cleanData.groups = Array.isArray(cleanData.groups) ? cleanData.groups : [];
+                    cleanData.groups.forEach(g => { delete g._editing; delete g._collapsed; if(g.nodes) g.nodes.forEach(n => delete n._editing); });
+                    return fetch(`${API_BASE}/api/save`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(cleanData) });
+                },
+                openConfig() { this.config.show = true; },
+                closeConfig() { this.config.show = false; },
+                async saveConfig() {
+                    await this.saveToBackend();
+                    await this.init();
+                    const status = (this.data.dashboard && this.data.dashboard.backup_status_status) ? this.data.dashboard.backup_status_status : {};
+                    if (status.status === "error") {
+                        this.notify(status.message || "数据源不可用", "err");
+                        return;
+                    }
+                    this.closeConfig();
+                },
+                addConfigGroup() {
+                    this.data.groups.push({ name: "新建分组", nodes: [], _editing: false, _collapsed: false });
+                },
+                addConfigNode(gIdx) {
+                    const group = this.data.groups[gIdx];
+                    if (!group.nodes) group.nodes = [];
+                    group.nodes.push({ name: "", url: "", env: "", owner: "", status: "offline", _editing: false });
+                },
+                addBackupSource() {
+                    this.ensureDashboard();
+                    if (!Array.isArray(this.data.dashboard.backup_status_sources)) {
+                        this.data.dashboard.backup_status_sources = [];
+                    }
+                    this.data.dashboard.backup_status_sources.push({
+                        url: "",
+                        file: "",
+                        env: "",
+                        max_items: 200,
+                        timeout: 6
+                    });
+                },
+                removeBackupSource(idx) {
+                    if (!Array.isArray(this.data.dashboard.backup_status_sources)) return;
+                    this.data.dashboard.backup_status_sources.splice(idx, 1);
+                },
+                goHome() {
+                    this.currentNode = null;
+                    this.currentPath = '';
+                    this.files = [];
+                    this.search = '';
+                    this.selectedFileNames = [];
+                },
+                markRestoreDrill(status) {
+                    this.ensureDashboard();
+                    const today = this.getTodayString();
+                    this.data.dashboard.restore_drill.status = status;
+                    this.data.dashboard.restore_drill.date = today;
+                    this.saveToBackend();
+                    this.notify(status === 'success' ? "已标记演练成功" : "已标记演练失败");
+                },
+                addGroup() { this.data.groups.push({ name: "新建分组", nodes: [], _editing: true, _collapsed: false }); },
+                editGroup(group) { this.data.groups.forEach(g => g._editing = false); group._editing = true; },
+                saveGroupName(group) { group.name = group.name.trim() || "未命名分组"; group._editing = false; this.saveToBackend(); },
+                removeGroup(idx) { if(confirm("确定删除分组?")) { this.data.groups.splice(idx, 1); this.saveToBackend(); } },
+                addNode() {
+                    if(!this.form.name || !this.form.url) return;
+                    if (!this.form.url.endsWith('/')) this.form.url += '/';
+                    if(!this.data.groups.length) this.data.groups.push({name: '默认分组', nodes: [], _editing: false, _collapsed: false});
+                    const newNode = { ...this.form, status: 'testing', _editing: false };
+                    this.data.groups[0].nodes.push(newNode);
+                    this.testConnection(newNode);
+                    this.form = { name: '', url: '' };
+                    this.saveToBackend();
+                },
+                saveEdit(node) { node._editing = false; if (!node.url.endsWith('/')) node.url += '/'; this.saveToBackend(); this.testConnection(node); },
+                removeNode(gIdx, nIdx) { if(confirm("移除此节点?")) { this.data.groups[gIdx].nodes.splice(nIdx, 1); this.saveToBackend(); } },
+                async testConnection(node) {
+                    node.status = 'testing';
+                    try {
+                        const res = await fetch(`${API_BASE}/api/list?url=${encodeURIComponent(node.url)}&path=/`);
+                        node.status = res.ok ? 'online' : 'offline';
+                    } catch (e) { node.status = 'offline'; }
+                },
+                testAllNodes() { this.data.groups.forEach(g => g.nodes.forEach(n => this.testConnection(n))); },
+
+                selectNode(node) { this.currentNode = node; this.currentPath = ''; this.search = ''; this.loadFiles(); },
+                async loadFiles() {
+                    if (!this.currentNode) return;
+                    this.isLoading = true;
+                    this.selectedFileNames = [];
+                    try {
+                        let p = this.currentPath.startsWith('/') ? this.currentPath : '/' + this.currentPath;
+                        const res = await fetch(`${API_BASE}/api/list?url=${encodeURIComponent(this.currentNode.url)}&path=${encodeURIComponent(p)}`);
+                        const d = await res.json();
+                        this.files = d.entries || [];
+                    } catch (e) { this.notify("连接节点失败", "err"); }
+                    finally { setTimeout(() => this.isLoading = false, 300); }
+                },
+                enterDir(name) { this.currentPath = (this.currentPath.endsWith('/') ? this.currentPath : this.currentPath + '/') + name + '/'; this.loadFiles(); },
+                setPath(p) { this.currentPath = p; this.loadFiles(); },
+                goToSegment(idx) { this.currentPath = this.pathSegments.slice(0, idx+1).join('/') + '/'; this.loadFiles(); },
+                formatPath(name) {
+                    let base = this.currentNode.url.endsWith('/') ? this.currentNode.url : this.currentNode.url + '/';
+                    let p = this.currentPath.startsWith('/') ? this.currentPath.substring(1) : this.currentPath;
+                    return base + p + name;
+                },
+                
+                async batchDownload() {
+                    const toDownload = this.files.filter(f => this.selectedFileNames.includes(f.name) && !f.is_dir);
+                    if (toDownload.length === 0) return this.notify("没有可选文件", "err");
+                    this.startZipTask(toDownload.map(f => this.formatPath(f.name)));
+                },
+
+                // 新增：通用的启动压缩任务逻辑
+                async startZipTask(urls) {
+                    try {
+                        this.dlTask = { show: true, percent: 0, statusText: '提交打包请求...', taskId: null };
+                        const res = await fetch(`${API_BASE}/api/batch_zip_task`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ urls: urls })
+                        });
+                        const { taskId } = await res.json();
+                        const poll = setInterval(async () => {
+                            const sRes = await fetch(`${API_BASE}/api/zip_status/${taskId}`);
+                            const sData = await sRes.json();
+                            this.dlTask.percent = sData.percent;
+                            this.dlTask.statusText = sData.status;
+                            if (sData.status === 'completed') {
+                                clearInterval(poll);
+                                window.location.href = `${API_BASE}/downloads/${sData.file}`;
+                                this.selectedFileNames = [];
+                                this.notify("打包完成");
+                            } else if (sData.status === 'failed') { clearInterval(poll); this.dlTask.show = false; this.notify("打包失败", "err"); }
+                        }, 2000);
+                    } catch (e) { this.dlTask.show = false; this.notify("服务器错误", "err"); }
+                },
+
+                // 新增：处理菜单动作
+                handleAction(type) {
+                    const file = this.menu.file;
+                    this.closeContextMenu();
+                    if (type === 'view') this.viewFile(file.name);
+                    else if (type === 'download') this.downloadFile(file.name);
+                    else if (type === 'copy') this.copyText(this.formatPath(file.name));
+                    else if (type === 'zip') this.startZipTask([this.formatPath(file.name)]);
+                },
+
+                // 新增：点击操作按钮触发菜单
+                showActionMenu(e, file) {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    this.menu = { show: true, x: rect.left - 180, y: rect.bottom + 8, file };
+                },
+
+                showContextMenu(e, file) { this.menu = { show: true, x: e.clientX, y: e.clientY, file }; },
+                closeContextMenu() { this.menu.show = false; },
+                toggleAllSelection() { this.selectedFileNames = this.allSelected ? [] : this.filteredFiles.map(f => f.name); },
+                toggleSort(key) { this.sort.order = (this.sort.key === key && this.sort.order === 'asc') ? 'desc' : 'asc'; this.sort.key = key; },
+                async viewFile(name) {
+                    this.preview = { filename: name, content: "正在拉取...", show: true };
+                    try {
+                        const res = await fetch(`${API_BASE}/api/view?file_url=${encodeURIComponent(this.formatPath(name))}`);
+                        this.preview.content = await res.text();
+                    } catch (e) { this.preview.content = "读取失败"; }
+                },
+                downloadFile(name) { window.location.href = `${API_BASE}/api/proxy_download?file_url=${encodeURIComponent(this.formatPath(name))}`; },
+                async copyText(text) { try { await navigator.clipboard.writeText(text); this.notify("已复制"); } catch (e) {} },
+                copyCurrentPath() { this.copyText(this.currentNode.url + this.currentPath.replace(/^\//, '')); }
+            },
+            mounted() { this.init(); }
+        }).directive('focus', { mounted(el) { el.focus(); } }).mount('#app');
+    </script>
+</body>
+</html>
