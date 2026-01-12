@@ -1,12 +1,16 @@
-import json, os, asyncio, httpx, re, shutil, uuid, time
+import json, os, sys, asyncio, httpx, re, shutil, uuid, time
 from datetime import datetime
-from pathlib import Path
-from fastapi import FastAPI, Body, HTTPException, BackgroundTasks
+from fastapi import FastAPI, Body, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, unquote
+
+SCRIPT_DIR = os.path.join(os.path.dirname(__file__), "script")
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import db_store
 
 app = FastAPI()
 
@@ -20,17 +24,13 @@ app.add_middleware(
 )
 
 # 目录配置
-CONFIG_FILE = "endpoints.json"
+CONFIG_DB_KEY = "endpoints"
 TEMP_DIR = "temp_downloads"
 EXPORT_DIR = "exports"
-
-# JSONL status source (URL or local file)
-BACKUP_STATUS_URL = os.getenv("BACKUP_STATUS_URL", "")
-BACKUP_STATUS_FILE = os.getenv("BACKUP_STATUS_FILE", "")
-BACKUP_STATUS_TIMEOUT = int(os.getenv("BACKUP_STATUS_TIMEOUT", "6"))
-BACKUP_STATUS_MAX_ITEMS = int(os.getenv("BACKUP_STATUS_MAX_ITEMS", "200"))
-BACKUP_STATUS_ENV = os.getenv("BACKUP_STATUS_ENV", "")
-
+BACKUP_ROOT = os.getenv("BACKUP_ROOT", "/data/db-backup").strip()
+BACKUP_DOWNLOAD_BASE_URL = os.getenv("BACKUP_DOWNLOAD_BASE_URL", "/downloads").strip()
+DB_EVENT_QUERY_LIMIT = int(os.getenv("DB_EVENT_QUERY_LIMIT", "2000"))
+DEFAULT_EXECUTOR = os.getenv("DEFAULT_EXECUTOR", "").strip()
 
 for d in [TEMP_DIR, EXPORT_DIR]:
     if not os.path.exists(d): os.makedirs(d)
@@ -96,7 +96,13 @@ def normalize_data(data):
 
     groups = data.get("groups")
     if not isinstance(groups, list):
-        data["groups"] = [{"name": "????", "nodes": []}]
+        data["groups"] = []
+    for group in data["groups"]:
+        if not isinstance(group, dict):
+            continue
+        nodes = group.get("nodes")
+        if not isinstance(nodes, list):
+            group["nodes"] = []
 
     dashboard = data.get("dashboard")
     if not isinstance(dashboard, dict):
@@ -115,24 +121,13 @@ def normalize_data(data):
     restore_drill.setdefault("status", "unknown")
     restore_drill.setdefault("note", "")
 
+    storage_nodes = data.get("storage_nodes")
+    if not isinstance(storage_nodes, list):
+        data["storage_nodes"] = []
+    for node in data.get("storage_nodes", []):
+        if not isinstance(node, dict):
+            continue
 
-    backup_status = dashboard.get("backup_status")
-    if not isinstance(backup_status, dict):
-        backup_status = {}
-
-    backup_status_sources = dashboard.get("backup_status_sources")
-    if not isinstance(backup_status_sources, list):
-        backup_status_sources = [backup_status]
-
-    normalized_sources = []
-    for source in backup_status_sources:
-        if isinstance(source, dict):
-            normalized_sources.append(normalize_backup_status_source(source))
-    if not normalized_sources:
-        normalized_sources = [normalize_backup_status_source(backup_status)]
-
-    dashboard["backup_status_sources"] = normalized_sources
-    dashboard["backup_status"] = normalize_backup_status_source(normalized_sources[0]) if normalized_sources else normalize_backup_status_source({})
 
     return data
 
@@ -144,289 +139,1246 @@ def safe_int(value):
         return None
 
 
-def format_size(num_bytes):
+def parse_payload(value):
+    if not value:
+        return {}
+    if isinstance(value, dict):
+        return value
     try:
-        num = int(num_bytes)
+        return json.loads(value)
     except Exception:
-        num = 0
-    gb = num / (1024 ** 3)
-    if gb >= 1:
-        return f"{gb:.2f} GB"
-    mb = num / (1024 ** 2)
-    return f"{mb:.2f} MB"
+        return {}
 
 
-def to_slot(ts_str):
-    if not ts_str:
-        return ""
+def db_fetch_rows(sql, params=None):
+    conn = db_store.get_connection()
     try:
-        return datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").strftime("%H:%M")
+        with conn.cursor() as cur:
+            cur.execute(sql, params or ())
+            rows = cur.fetchall()
+            if not cur.description:
+                return []
+            cols = [desc[0] for desc in cur.description]
+            return [dict(zip(cols, row)) for row in rows]
+    finally:
+        conn.close()
+
+
+def db_execute(sql, params=None):
+    conn = db_store.get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params or ())
+    finally:
+        conn.close()
+
+
+def load_config_from_db():
+    try:
+        rows = db_fetch_rows(
+            "SELECT config_value FROM app_config WHERE config_key=%s LIMIT 1",
+            (CONFIG_DB_KEY,),
+        )
     except Exception:
-        pass
-    return ts_str[11:16] if len(ts_str) >= 16 else ""
-
-
-def record_to_daily_item(record, default_env):
-    if not isinstance(record, dict):
         return None
-    record_type = str(record.get("type") or "backup").lower()
-    env = record.get("env") or default_env or ""
-    biz = record.get("biz") or record.get("name") or "unknown"
-    ts = record.get("last_backup_time") or record.get("time") or record.get("timestamp") or ""
-    slot = to_slot(ts)
-
-    if record_type in {"verify", "check"}:
-        success = bool(record.get("success"))
-        total = safe_int(record.get("total"))
-        ok = safe_int(record.get("success_count") or record.get("ok"))
-        failed = safe_int(record.get("failed"))
-        lines = [f"??: {biz}"]
-        if total is not None:
-            ok_disp = ok if ok is not None else 0
-            fail_disp = failed if failed is not None else 0
-            lines.append(f"??: {total} | ??: {ok_disp} | ??: {fail_disp}")
-        cost = record.get("cost")
-        if cost is not None:
-            lines.append(f"??: {cost}s")
-        if ts:
-            lines.append(f"??: {ts}")
-        item = {
-            "type": "verify",
-            "env": env,
-            "time": slot,
-            "title": "????" if success else "????",
-            "lines": lines,
-            "biz": biz,
-        }
-        if failed is not None:
-            item["failed"] = failed
-        return item
-
-    success = bool(record.get("success"))
-    size = record.get("tar_size")
-    lines = [
-        f"??: {biz}",
-        f"??: {'??' if success else '??'}",
-    ]
-    if size is not None:
-        lines.append(f"????: {format_size(size)}")
-    download_url = record.get("download_url")
-    if download_url:
-        lines.append(f"????: {download_url}")
-    if ts:
-        lines.append(f"??: {ts}")
-    item = {
-        "type": "backup",
-        "env": env,
-        "time": slot,
-        "title": f"??????: {biz}" if success else f"??????: {biz}",
-        "lines": lines,
-        "biz": biz,
-        "success": success,
-    }
-    if size is not None:
-        item["tar_size"] = size
-    if not success:
-        item["failed"] = 1
-    return item
+    if not rows:
+        return None
+    value = rows[0].get("config_value")
+    if not value:
+        return None
+    try:
+        return json.loads(value)
+    except Exception:
+        return None
 
 
-def normalize_backup_status_source(source):
-    config = {
-        "url": BACKUP_STATUS_URL,
-        "file": BACKUP_STATUS_FILE,
-        "env": BACKUP_STATUS_ENV,
-        "max_items": BACKUP_STATUS_MAX_ITEMS,
-        "timeout": BACKUP_STATUS_TIMEOUT,
-    }
-    if isinstance(source, dict):
-        for key in ["url", "file", "env", "max_items", "timeout"]:
-            if key in source:
-                config[key] = source.get(key)
-    max_items = safe_int(config.get("max_items"))
-    if max_items is None:
-        max_items = BACKUP_STATUS_MAX_ITEMS
-    config["max_items"] = max_items
-    timeout = safe_int(config.get("timeout"))
-    if timeout is None:
-        timeout = BACKUP_STATUS_TIMEOUT
-    config["timeout"] = timeout
-    return config
+def save_config_to_db(payload):
+    data = json.dumps(payload, ensure_ascii=False)
+    db_execute(
+        "INSERT INTO app_config (config_key, config_value) VALUES (%s, %s) "
+        "ON DUPLICATE KEY UPDATE config_value=VALUES(config_value)",
+        (CONFIG_DB_KEY, data),
+    )
 
 
-def get_backup_status_sources(data):
-    sources = []
+def load_dashboard_from_db():
+    data = load_config_from_db()
     if isinstance(data, dict):
-        dashboard = data.get("dashboard")
-        if isinstance(dashboard, dict):
-            raw_sources = dashboard.get("backup_status_sources")
-            if isinstance(raw_sources, list):
-                for item in raw_sources:
-                    if isinstance(item, dict):
-                        sources.append(normalize_backup_status_source(item))
-            if not sources:
-                backup_status = dashboard.get("backup_status")
-                if isinstance(backup_status, dict):
-                    sources.append(normalize_backup_status_source(backup_status))
-    if not sources:
-        sources.append(normalize_backup_status_source({}))
-    return sources
+        if "dashboard" in data:
+            dashboard = data.get("dashboard")
+            if isinstance(dashboard, dict):
+                return dashboard
+        if "total_storage_gb" in data or "restore_drill" in data:
+            return data
+    return {}
 
 
-def parse_backup_status_jsonl(text, default_env, max_items):
-    items = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
+def load_biz_lines_from_db():
+    try:
+        return db_fetch_rows(
+            "SELECT id, name, code, owner, sort_order "
+            "FROM biz_line "
+            "WHERE is_active=1 "
+            "ORDER BY sort_order, id"
+        )
+    except Exception:
+        return []
+
+
+def load_storage_nodes_from_db():
+    try:
+        return db_fetch_rows(
+            "SELECT id, name, base_url, executor "
+            "FROM storage_node "
+            "WHERE is_active=1 "
+            "ORDER BY id"
+        )
+    except Exception:
+        return []
+
+
+def load_storage_node_map():
+    nodes = load_storage_nodes_from_db()
+    mapping = {}
+    for node in nodes:
         try:
-            record = json.loads(line)
+            key = int(node.get("id"))
         except Exception:
             continue
-        item = record_to_daily_item(record, default_env)
-        if item:
-            items.append(item)
-    if max_items > 0 and len(items) > max_items:
-        items = items[-max_items:]
-    return items
+        mapping[key] = node
+    return mapping
 
 
-async def load_backup_status_text(url, file_path, timeout):
-    if url:
-        try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.get(url, timeout=timeout)
-            if resp.status_code == 200:
-                return resp.text, "", "url"
-            return "", f"HTTP {resp.status_code}", "url"
-        except Exception as e:
-            return "", str(e), "url"
-
-    if file_path:
-        try:
-            return Path(file_path).read_text(encoding="utf-8", errors="ignore"), "", "file"
-        except Exception as e:
-            return "", str(e), "file"
-
-    return "", "", ""
-
-
-async def load_daily_backup_items(sources):
-    if not isinstance(sources, list):
-        return [], {"status": "unset", "message": "未配置数据源", "sources": []}
-
-    items = []
-    statuses = []
-    for idx, source in enumerate(sources):
-        if not isinstance(source, dict):
-            continue
-        config = normalize_backup_status_source(source)
-        url = (config.get("url") or "").strip()
-        file_path = (config.get("file") or "").strip()
-        if not url and not file_path:
-            continue
-
-        text, error, source_type = await load_backup_status_text(
-            url,
-            file_path,
-            config.get("timeout", BACKUP_STATUS_TIMEOUT)
+def load_db_instances_from_db():
+    try:
+        return db_fetch_rows(
+            "SELECT id, biz_line_id, storage_node_id, name, env, mysql_version, "
+            "backup_id, backup_root "
+            "FROM db_instance "
+            "WHERE is_active=1 "
+            "ORDER BY id"
         )
-        source_label = "URL" if source_type == "url" else "文件" if source_type == "file" else "数据源"
-        if error:
-            statuses.append({
-                "status": "error",
-                "message": f"{source_label}读取失败: {error}",
-                "source": source_type,
-                "index": idx,
-            })
-            continue
-        if not text:
-            statuses.append({
-                "status": "empty",
-                "message": f"{source_label}为空",
-                "source": source_type,
-                "index": idx,
-            })
-            continue
+    except Exception:
+        return []
 
-        batch = parse_backup_status_jsonl(
-            text,
-            config.get("env", ""),
-            config.get("max_items", BACKUP_STATUS_MAX_ITEMS)
+
+def normalize_storage_nodes_payload(payload):
+    nodes = payload.get("storage_nodes")
+    if not isinstance(nodes, list):
+        return []
+    normalized = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        name = str(node.get("name") or "").strip()
+        base_url = str(node.get("base_url") or "").strip()
+        executor = str(node.get("executor") or "").strip()
+        node_id = safe_int(node.get("id"))
+        if not name or not base_url:
+            continue
+        normalized.append(
+            {
+                "id": node_id,
+                "name": name,
+                "base_url": base_url,
+                "executor": executor,
+            }
         )
-        if not batch:
-            statuses.append({
-                "status": "empty",
-                "message": f"{source_label}无有效记录",
-                "source": source_type,
-                "index": idx,
-            })
-            continue
-        items.extend(batch)
-        statuses.append({
-            "status": "ok",
-            "message": f"{source_label}读取 {len(batch)} 条",
-            "source": source_type,
-            "index": idx,
-        })
+    return normalized
 
-    if not statuses:
-        return [], {"status": "unset", "message": "未配置数据源", "sources": []}
 
-    ok_count = sum(1 for s in statuses if s.get("status") == "ok")
-    total = len(statuses)
-    if ok_count == total:
-        overall_status = "ok"
-        message = f"{ok_count}/{total} 数据源读取成功"
-    elif ok_count == 0:
-        if any(s.get("status") == "error" for s in statuses):
-            overall_status = "error"
-            message = f"{total} 个数据源均不可用"
-        else:
-            overall_status = "empty"
-            message = f"{total} 个数据源无有效数据"
+def save_storage_nodes_to_db(nodes):
+    existing = db_fetch_rows("SELECT id, name FROM storage_node")
+    id_map = {row.get("id"): row for row in existing if row.get("id") is not None}
+    name_to_id = {row.get("name"): row.get("id") for row in existing if row.get("name")}
+    active_ids = [node.get("id") for node in nodes if node.get("id")]
+
+    if active_ids:
+        placeholders = ", ".join(["%s"] * len(active_ids))
+        db_execute(
+            f"UPDATE storage_node SET is_active=0 WHERE id NOT IN ({placeholders})",
+            active_ids,
+        )
     else:
-        overall_status = "partial"
-        message = f"{ok_count}/{total} 数据源读取成功"
+        db_execute("UPDATE storage_node SET is_active=0")
 
-    status = {"status": overall_status, "message": message, "sources": statuses}
-    status["source"] = statuses[0].get("source", "") if total == 1 else "multi"
-    return items, status
+    for node in nodes:
+        node_id = node.get("id")
+        name = node.get("name") or ""
+        base_url = node.get("base_url") or ""
+        executor = node.get("executor") or ""
+        if node_id and node_id in id_map:
+            db_execute(
+                "UPDATE storage_node SET name=%s, base_url=%s, executor=%s, is_active=1 WHERE id=%s",
+                (name, base_url, executor, node_id),
+            )
+        elif name in name_to_id:
+            db_execute(
+                "UPDATE storage_node SET base_url=%s, executor=%s, is_active=1 WHERE id=%s",
+                (base_url, executor, name_to_id[name]),
+            )
+        else:
+            db_execute(
+                "INSERT INTO storage_node (name, base_url, executor, is_active) VALUES (%s, %s, %s, 1)",
+                (name, base_url, executor),
+            )
+
+
+def build_storage_node_url(base_url, backup_id):
+    if not base_url:
+        return ""
+    base = str(base_url).strip()
+    if not base:
+        return ""
+    backup = str(backup_id or "").strip().strip("/")
+    if not backup:
+        return ""
+    return ensure_trailing_slash(f"{base.rstrip('/')}/{backup}")
+
+
+def build_groups_from_db():
+    biz_lines = load_biz_lines_from_db()
+    instances = load_db_instances_from_db()
+    storage_nodes = load_storage_node_map()
+    groups = []
+    line_map = {}
+    for line in biz_lines:
+        name = line.get("name") or "未命名业务线"
+        group = {"name": name, "nodes": []}
+        groups.append(group)
+        line_map[line.get("id")] = group
+
+    unassigned_nodes = []
+    for instance in instances:
+        storage_node_id = instance.get("storage_node_id")
+        backup_id = instance.get("backup_id") or ""
+        base_url = ""
+        if storage_node_id is not None:
+            try:
+                base_url = storage_nodes.get(int(storage_node_id), {}).get("base_url") or ""
+            except Exception:
+                base_url = ""
+        url = build_storage_node_url(base_url, backup_id)
+        node = {
+            "name": instance.get("name") or backup_id or f"实例 {instance.get('id')}",
+            "url": url,
+            "env": instance.get("env") or "",
+            "backup_id": backup_id,
+            "storage_node_id": storage_node_id,
+        }
+        line_id = instance.get("biz_line_id")
+        if line_id in line_map:
+            line_map[line_id]["nodes"].append(node)
+        else:
+            unassigned_nodes.append(node)
+
+    if unassigned_nodes:
+        groups.append({"name": "未分配业务线", "nodes": unassigned_nodes})
+    return groups
+
+
+def normalize_groups_payload(payload):
+    groups = payload.get("groups")
+    if not isinstance(groups, list):
+        return []
+
+    normalized = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        name = str(group.get("name") or "").strip()
+        if not name:
+            continue
+        nodes = group.get("nodes")
+        if not isinstance(nodes, list):
+            nodes = []
+        normalized_nodes = []
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            backup_id = str(node.get("backup_id") or "").strip()
+            node_name = str(node.get("name") or "").strip()
+            storage_node_id = safe_int(node.get("storage_node_id"))
+            if not backup_id:
+                backup_id = node_name
+            if not backup_id:
+                continue
+            normalized_nodes.append(
+                {
+                    "name": node_name or backup_id,
+                    "backup_id": backup_id,
+                    "env": str(node.get("env") or "").strip(),
+                    "storage_node_id": storage_node_id,
+                }
+            )
+        normalized.append({"name": name, "nodes": normalized_nodes})
+    return normalized
+
+
+def validate_backup_ids_unique(groups):
+    seen = set()
+    duplicates = []
+    for group in groups:
+        for node in group.get("nodes", []):
+            backup_id = node.get("backup_id") or ""
+            if not backup_id:
+                continue
+            if backup_id in seen:
+                duplicates.append(backup_id)
+            else:
+                seen.add(backup_id)
+    if duplicates:
+        dup_list = ", ".join(sorted(set(duplicates)))
+        raise HTTPException(status_code=400, detail=f"backup_id 重复: {dup_list}")
+
+
+def save_groups_to_db(groups):
+    existing_lines = db_fetch_rows("SELECT id, name FROM biz_line")
+    name_to_id = {
+        row.get("name"): row.get("id")
+        for row in existing_lines
+        if row.get("name")
+    }
+    group_names = [group.get("name") for group in groups if group.get("name")]
+    if group_names:
+        placeholders = ", ".join(["%s"] * len(group_names))
+        db_execute(
+            f"UPDATE biz_line SET is_active=0 WHERE name NOT IN ({placeholders})",
+            group_names,
+        )
+    else:
+        db_execute("UPDATE biz_line SET is_active=0")
+
+    for idx, group in enumerate(groups):
+        name = group.get("name") or ""
+        if not name:
+            continue
+        if name in name_to_id:
+            db_execute(
+                "UPDATE biz_line SET is_active=1, sort_order=%s WHERE id=%s",
+                (idx, name_to_id[name]),
+            )
+        else:
+            db_execute(
+                "INSERT INTO biz_line (name, sort_order, is_active) VALUES (%s, %s, 1)",
+                (name, idx),
+            )
+            rows = db_fetch_rows("SELECT id FROM biz_line WHERE name=%s", (name,))
+            if rows:
+                name_to_id[name] = rows[0].get("id")
+        group["_biz_line_id"] = name_to_id.get(name)
+
+    existing_instances = db_fetch_rows("SELECT id, backup_id FROM db_instance")
+    backup_to_id = {
+        row.get("backup_id"): row.get("id")
+        for row in existing_instances
+        if row.get("backup_id")
+    }
+    backup_ids = [
+        node.get("backup_id")
+        for group in groups
+        for node in group.get("nodes", [])
+        if node.get("backup_id")
+    ]
+    if backup_ids:
+        placeholders = ", ".join(["%s"] * len(backup_ids))
+        db_execute(
+            f"UPDATE db_instance SET is_active=0 WHERE backup_id NOT IN ({placeholders})",
+            backup_ids,
+        )
+    else:
+        db_execute("UPDATE db_instance SET is_active=0")
+
+    for group in groups:
+        line_id = group.get("_biz_line_id")
+        for node in group.get("nodes", []):
+            backup_id = node.get("backup_id") or ""
+            if not backup_id:
+                continue
+            name = node.get("name") or backup_id
+            env = node.get("env") or ""
+            storage_node_id = safe_int(node.get("storage_node_id"))
+            if backup_id in backup_to_id:
+                db_execute(
+                    "UPDATE db_instance "
+                    "SET biz_line_id=%s, "
+                    "storage_node_id=COALESCE(%s, storage_node_id), "
+                    "name=COALESCE(NULLIF(%s, ''), name), "
+                    "env=COALESCE(NULLIF(%s, ''), env), "
+                    "is_active=1 "
+                    "WHERE id=%s",
+                    (
+                        line_id,
+                        storage_node_id,
+                        name,
+                        env,
+                        backup_to_id[backup_id],
+                    ),
+                )
+            else:
+                db_execute(
+                    "INSERT INTO db_instance "
+                    "(biz_line_id, storage_node_id, name, env, mysql_version, backup_id, backup_root, is_active) "
+                    "VALUES (%s, %s, %s, %s, '', %s, '', 1)",
+                    (line_id, storage_node_id, name, env, backup_id),
+                )
+
+
+def check_db_connection():
+    try:
+        conn = db_store.get_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+        finally:
+            conn.close()
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def build_download_url(file_path):
+    base = BACKUP_DOWNLOAD_BASE_URL.rstrip("/")
+    if not base or not file_path:
+        return ""
+    try:
+        rel = os.path.relpath(file_path, BACKUP_ROOT)
+    except Exception:
+        rel = os.path.basename(file_path)
+    if rel.startswith(".."):
+        rel = os.path.basename(file_path)
+    rel = rel.replace("\\", "/")
+    return f"{base}/{rel.lstrip('/')}"
+
+
+def event_row_to_record(row):
+    payload = parse_payload(row.get("payload"))
+    record = dict(row)
+    record["payload"] = payload
+    return record
+
+
+def event_row_to_summary(row):
+    payload = parse_payload(row.get("payload"))
+    return {
+        "event_time": row.get("event_time") or "",
+        "type": row.get("type") or "",
+        "status": row.get("status") or "",
+        "task_id": row.get("task_id") or "",
+        "message": payload.get("message") or "",
+        "file": payload.get("file") or payload.get("backup_file") or "",
+        "size": payload.get("size") or payload.get("tar_size") or payload.get("file_size"),
+        "total": payload.get("total"),
+        "success_count": payload.get("success_count") or payload.get("ok"),
+        "failed": payload.get("failed"),
+        "cost_seconds": payload.get("cost_seconds") or payload.get("cost"),
+        "target": payload.get("target") or {},
+        "executor": row.get("executor") or "",
+        "mysql_version": payload.get("mysql_version") or "",
+        "db_instance_id": row.get("db_instance_id"),
+    }
+
+
+def pick_latest_time(summary):
+    times = []
+    for key in ("latest_backup", "latest_verify", "latest_restore"):
+        value = (summary.get(key) or {}).get("event_time") or ""
+        if value:
+            times.append(value)
+    return max(times) if times else ""
+
+
+def load_events(backup_id="", task_id="", event_type="", status="", limit=200):
+    where = []
+    params = []
+    if backup_id:
+        where.append("backup_id=%s")
+        params.append(backup_id)
+    if task_id:
+        where.append("task_id=%s")
+        params.append(task_id)
+    if event_type:
+        types = [t.strip() for t in str(event_type).split(",") if t.strip()]
+        if len(types) == 1:
+            where.append("type=%s")
+            params.append(types[0])
+        elif types:
+            placeholders = ", ".join(["%s"] * len(types))
+            where.append(f"type IN ({placeholders})")
+            params.extend(types)
+    if status:
+        statuses = [s.strip() for s in str(status).split(",") if s.strip()]
+        if len(statuses) == 1:
+            where.append("status=%s")
+            params.append(statuses[0])
+        elif statuses:
+            placeholders = ", ".join(["%s"] * len(statuses))
+            where.append(f"status IN ({placeholders})")
+            params.extend(statuses)
+
+    sql = (
+        "SELECT event_time, type, status, backup_id, task_id, db_instance_id, executor, payload "
+        "FROM backup_event"
+    )
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY event_time DESC"
+    if limit and int(limit) > 0:
+        sql += " LIMIT %s"
+        params.append(int(limit))
+    return db_fetch_rows(sql, params)
+
+
+def load_latest_files(backup_ids):
+    if not backup_ids:
+        return {}
+    uniq_ids = [x for x in sorted(set(backup_ids)) if x]
+    if not uniq_ids:
+        return {}
+    placeholders = ", ".join(["%s"] * len(uniq_ids))
+    sql = (
+        "SELECT backup_id, file_path, file_name, size_bytes, mysql_version, "
+        "created_at, last_seen_at, db_instance_id "
+        "FROM backup_file "
+        f"WHERE is_deleted=0 AND backup_id IN ({placeholders}) "
+        "ORDER BY created_at DESC"
+    )
+    rows = db_fetch_rows(sql, uniq_ids)
+    latest = {}
+    for row in rows:
+        backup_id = row.get("backup_id") or ""
+        if backup_id and backup_id not in latest:
+            row["download_url"] = build_download_url(row.get("file_path") or "")
+            latest[backup_id] = row
+    return latest
+
+
+def load_db_instance_map():
+    try:
+        rows = db_fetch_rows(
+            "SELECT di.id, di.name, di.env, di.mysql_version, di.backup_id, di.biz_line_id, "
+            "bl.name AS biz_line_name "
+            "FROM db_instance di "
+            "LEFT JOIN biz_line bl ON di.biz_line_id = bl.id"
+        )
+    except Exception:
+        return {}
+    mapping = {}
+    for row in rows:
+        try:
+            key = int(row.get("id"))
+        except Exception:
+            continue
+        mapping[key] = row
+    return mapping
+
+
+def load_backup_id_map():
+    try:
+        rows = db_fetch_rows("SELECT backup_id, id FROM db_instance WHERE backup_id<>''")
+    except Exception:
+        return {}
+    mapping = {}
+    for row in rows:
+        backup_id = row.get("backup_id") or ""
+        if not backup_id:
+            continue
+        mapping[backup_id] = row.get("id")
+    return mapping
+
+
+def pick_db_instance_id(summary, backup_id_map=None):
+    for key in ("latest_backup", "latest_verify", "latest_restore"):
+        block = summary.get(key) or {}
+        value = block.get("db_instance_id")
+        if value is not None:
+            return value
+    latest_file = summary.get("latest_file") or {}
+    if latest_file.get("db_instance_id") is not None:
+        return latest_file.get("db_instance_id")
+    if backup_id_map:
+        backup_id = summary.get("backup_id") or ""
+        if backup_id:
+            return backup_id_map.get(backup_id)
+    return None
+
+
+def resolve_env(summary, instance_map, backup_id_map=None):
+    db_instance_id = pick_db_instance_id(summary, backup_id_map)
+    if db_instance_id is None:
+        return ""
+    info = instance_map.get(db_instance_id)
+    if isinstance(info, dict):
+        return info.get("env") or info.get("biz_line_name") or info.get("name") or str(db_instance_id)
+    return str(db_instance_id)
+
+
+def resolve_mysql_version(summary, instance_map, backup_id_map=None):
+    for key in ("latest_backup", "latest_verify", "latest_restore"):
+        block = summary.get(key) or {}
+        value = block.get("mysql_version") or ""
+        if value:
+            return value
+    latest_file = summary.get("latest_file") or {}
+    value = latest_file.get("mysql_version") or ""
+    if value:
+        return value
+    db_instance_id = pick_db_instance_id(summary, backup_id_map)
+    info = instance_map.get(db_instance_id) if db_instance_id is not None else None
+    if isinstance(info, dict):
+        return info.get("mysql_version") or ""
+    return ""
+
+
+def build_backup_summaries(events_rows):
+    summaries = {}
+    for row in events_rows:
+        backup_id = row.get("backup_id") or ""
+        if not backup_id:
+            continue
+        summary = summaries.setdefault(backup_id, {"backup_id": backup_id})
+        event_type = str(row.get("type") or "").lower()
+        if event_type == "backup" and "latest_backup" not in summary:
+            summary["latest_backup"] = event_row_to_summary(row)
+        elif event_type in {"verify", "check"} and "latest_verify" not in summary:
+            summary["latest_verify"] = event_row_to_summary(row)
+        elif event_type == "restore" and "latest_restore" not in summary:
+            summary["latest_restore"] = event_row_to_summary(row)
+    return summaries
+
+
+def load_status_maps_from_db(backup_ids):
+    backup_map = {}
+    verify_map = {}
+    restore_map = {}
+    if not backup_ids:
+        return backup_map, verify_map, restore_map
+    uniq_ids = [x for x in sorted(set(backup_ids)) if x]
+    if not uniq_ids:
+        return backup_map, verify_map, restore_map
+    placeholders = ", ".join(["%s"] * len(uniq_ids))
+    sql = (
+        "SELECT event_time, type, status, backup_id, task_id, payload "
+        "FROM backup_event "
+        f"WHERE backup_id IN ({placeholders}) "
+        "ORDER BY event_time DESC"
+    )
+    rows = db_fetch_rows(sql, uniq_ids)
+    for row in rows:
+        backup_id = row.get("backup_id") or ""
+        if not backup_id:
+            continue
+        event_type = str(row.get("type") or "").lower()
+        if event_type == "backup" and backup_id not in backup_map:
+            payload = parse_payload(row.get("payload"))
+            backup_map[backup_id] = {
+                "status": row.get("status") or "",
+                "time": row.get("event_time") or "",
+                "size": payload.get("size") or payload.get("tar_size") or payload.get("file_size"),
+                "file": payload.get("file") or payload.get("backup_file") or "",
+                "message": payload.get("message") or "",
+            }
+        elif event_type in {"verify", "check"} and backup_id not in verify_map:
+            payload = parse_payload(row.get("payload"))
+            verify_map[backup_id] = {
+                "status": row.get("status") or "",
+                "time": row.get("event_time") or "",
+                "task_id": row.get("task_id") or "",
+                "total": payload.get("total"),
+                "success_count": payload.get("success_count") or payload.get("ok"),
+                "failed": payload.get("failed"),
+                "cost_seconds": payload.get("cost_seconds") or payload.get("cost"),
+                "message": payload.get("message") or "",
+            }
+        elif event_type == "restore" and backup_id not in restore_map:
+            payload = parse_payload(row.get("payload"))
+            restore_map[backup_id] = {
+                "status": row.get("status") or "",
+                "time": row.get("event_time") or "",
+                "task_id": row.get("task_id") or "",
+                "message": payload.get("message") or "",
+            }
+    return backup_map, verify_map, restore_map
+
+
+def ensure_trailing_slash(url):
+    if not url:
+        return ""
+    return url if url.endswith("/") else url + "/"
+
+
+def build_rel_path(*parts):
+    cleaned = [str(p).strip("/") for p in parts if p]
+    return "/".join([p for p in cleaned if p])
+
+
+def parse_list_datetime(value):
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%d-%b-%Y %H:%M")
+    except Exception:
+        return None
+
+
+def parse_size_bytes(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.isdigit():
+        try:
+            return int(text)
+        except Exception:
+            return None
+    match = re.match(r"^([\d\.]+)\s*([KMGTP]?)(B)?$", text, re.IGNORECASE)
+    if not match:
+        return None
+    num = float(match.group(1))
+    unit = match.group(2).upper()
+    scale = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4, "P": 1024**5}.get(unit, 1)
+    return int(num * scale)
+
+
+def is_log_file(name):
+    return str(name or "").lower().endswith(".log")
+
+
+def is_tar_file(name):
+    lower = str(name or "").lower()
+    return (
+        lower.endswith(".tar")
+        or lower.endswith(".tar.gz")
+        or lower.endswith(".tgz")
+        or lower.endswith(".tar.bz2")
+        or lower.endswith(".tar.xz")
+    )
+
+
+async def fetch_directory_entries(base_url, path):
+    full_target = urljoin(base_url, path.lstrip('/'))
+    async with httpx.AsyncClient(follow_redirects=True) as client:
+        resp = await client.get(full_target, timeout=10.0)
+    soup = BeautifulSoup(resp.text, "html.parser")
+    entries = []
+    container = soup.find("pre")
+    content = container.get_text() if container else ""
+    for line in content.splitlines():
+        line = line.strip()
+        if not line or "Parent Directory" in line or line.startswith("../"):
+            continue
+        match = re.search(r'^(.*?)\s+(\d{2}-\w{3}-\d{4}\s+\d{2}:\d{2})\s+([\d\w\.-]+)', line)
+        if match:
+            name = match.group(1).strip()
+            size_str = match.group(3)
+            entries.append({
+                "name": name,
+                "is_dir": name.endswith('/'),
+                "date": match.group(2),
+                "size": size_str,
+            })
+    return entries
+
+
+def pick_latest_entry(entries):
+    if not entries:
+        return None
+    def sort_key(item):
+        return (
+            parse_list_datetime(item.get("date")) or datetime.min,
+            item.get("name") or "",
+        )
+    return sorted(entries, key=sort_key, reverse=True)[0]
+
+
+def build_file_info(base_url, rel_dir, entry):
+    if not entry:
+        return None
+    rel_path = build_rel_path(rel_dir, entry.get("name") or "")
+    url = urljoin(ensure_trailing_slash(base_url), rel_path)
+    return {
+        "name": entry.get("name") or "",
+        "date": entry.get("date") or "",
+        "size": entry.get("size") or "",
+        "size_bytes": parse_size_bytes(entry.get("size")),
+        "url": url,
+    }
+
+
+async def build_asset_record(base_url, rel_dir, entries, status_maps):
+    tar_entries = [e for e in entries if not e.get("is_dir") and is_tar_file(e.get("name"))]
+    log_entries = [e for e in entries if not e.get("is_dir") and is_log_file(e.get("name"))]
+    tar_entry = pick_latest_entry(tar_entries)
+    log_entry = pick_latest_entry(log_entries)
+    backup_id = rel_dir.strip("/").split("/")[-1] if rel_dir else ""
+    backup_status_map, verify_status_map, restore_status_map = status_maps
+    status = {
+        "backup": backup_status_map.get(backup_id),
+        "verify": verify_status_map.get(backup_id),
+        "restore": restore_status_map.get(backup_id),
+    }
+    return {
+        "backup_id": backup_id,
+        "path": rel_dir,
+        "tar": build_file_info(base_url, rel_dir, tar_entry),
+        "log": build_file_info(base_url, rel_dir, log_entry),
+        "status": status,
+    }
+
+
+def task_row_to_status(row):
+    if not isinstance(row, dict):
+        return None
+    payload = parse_payload(row.get("payload"))
+    return {
+        "task_id": row.get("task_id") or "",
+        "type": row.get("type") or "",
+        "backup_id": row.get("backup_id") or "",
+        "status": row.get("status") or "unknown",
+        "message": payload.get("message") or "",
+        "start_time": payload.get("start_time") or row.get("event_time") or "",
+        "end_time": payload.get("end_time") or "",
+    }
+
+
+def resolve_db_instance_id(backup_id):
+    if not backup_id:
+        return None
+    try:
+        rows = db_fetch_rows(
+            "SELECT id FROM db_instance WHERE backup_id=%s LIMIT 1",
+            (backup_id,),
+        )
+    except Exception:
+        return None
+    if not rows:
+        return None
+    return rows[0].get("id")
+
+
+def resolve_executor_for_instance(db_instance_id):
+    if db_instance_id is None or db_instance_id == "":
+        return ""
+    try:
+        rows = db_fetch_rows(
+            "SELECT s.executor "
+            "FROM db_instance d "
+            "JOIN storage_node s ON d.storage_node_id = s.id "
+            "WHERE d.id=%s LIMIT 1",
+            (db_instance_id,),
+        )
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    return rows[0].get("executor") or ""
+
+
+def resolve_executor_for_backup(backup_id):
+    if not backup_id:
+        return ""
+    try:
+        rows = db_fetch_rows(
+            "SELECT s.executor "
+            "FROM db_instance d "
+            "JOIN storage_node s ON d.storage_node_id = s.id "
+            "WHERE d.backup_id=%s LIMIT 1",
+            (backup_id,),
+        )
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    return rows[0].get("executor") or ""
+
+
+def create_task_event(task_type, payload):
+    task_id = str(uuid.uuid4())
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    backup_id = ""
+    executor = ""
+    message = ""
+    db_instance_id = None
+    mysql_version = ""
+    if isinstance(payload, dict):
+        backup_id = payload.get("backup_id") or ""
+        executor = payload.get("executor") or ""
+        message = payload.get("message") or ""
+        db_instance_id = safe_int(payload.get("db_instance_id"))
+        mysql_version = payload.get("mysql_version") or ""
+    if db_instance_id is None and backup_id:
+        db_instance_id = resolve_db_instance_id(backup_id)
+    if not executor and db_instance_id is not None:
+        executor = resolve_executor_for_instance(db_instance_id)
+    if not executor and backup_id:
+        executor = resolve_executor_for_backup(backup_id)
+    if not executor:
+        executor = DEFAULT_EXECUTOR or "backend"
+    event = {
+        "time": now,
+        "task_id": task_id,
+        "type": task_type,
+        "backup_id": backup_id,
+        "executor": executor,
+        "status": "queued",
+        "message": message,
+    }
+    if isinstance(payload, dict):
+        if payload.get("backup_file") or payload.get("file"):
+            event["backup_file"] = payload.get("backup_file") or payload.get("file")
+        for key in [
+            "method",
+            "mode",
+            "bind_host",
+            "port",
+            "container_name",
+            "keep_container",
+            "keep_workdir",
+            "work_base",
+            "target",
+        ]:
+            if key in payload:
+                event[key] = payload.get(key)
+    if db_instance_id is not None:
+        event["db_instance_id"] = db_instance_id
+    if mysql_version:
+        event["mysql_version"] = mysql_version
+    db_store.insert_event(event, db_instance_id=db_instance_id)
+    return task_id
+
+
+def load_latest_task_row(task_id):
+    if not task_id:
+        return {}
+    rows = db_fetch_rows(
+        "SELECT id, event_time, type, status, backup_id, task_id, executor, payload, db_instance_id "
+        "FROM backup_event WHERE task_id=%s ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    )
+    if not rows:
+        return {}
+    row = dict(rows[0])
+    row["payload"] = parse_payload(row.get("payload"))
+    return row
+
+
+def load_latest_running_task_row(task_id):
+    if not task_id:
+        return {}
+    rows = db_fetch_rows(
+        "SELECT id, event_time, type, status, backup_id, task_id, executor, payload, db_instance_id "
+        "FROM backup_event WHERE task_id=%s AND status='running' ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    )
+    if not rows:
+        return {}
+    row = dict(rows[0])
+    row["payload"] = parse_payload(row.get("payload"))
+    return row
+
+def compute_total_storage_gb():
+    try:
+        rows = db_fetch_rows(
+            "SELECT SUM(f.size_bytes) AS total_bytes "
+            "FROM backup_file f "
+            "JOIN ("
+            "  SELECT backup_id, MAX(id) AS max_id "
+            "  FROM backup_file "
+            "  WHERE is_deleted=0 "
+            "  GROUP BY backup_id"
+            ") latest ON f.id = latest.max_id"
+        )
+    except Exception:
+        return None
+    if not rows:
+        return None
+    total_bytes = rows[0].get("total_bytes")
+    if total_bytes is None:
+        return None
+    try:
+        return round(float(total_bytes) / (1024 ** 3), 2)
+    except Exception:
+        return None
 
 
 def load_all_data():
-    if os.path.exists(CONFIG_FILE):
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            try:
-                return normalize_data(json.load(f))
-            except Exception:
-                pass
-    return normalize_data({"groups": [{"name": "????", "nodes": []}]})
-
-
-@app.get("/api/data")
-async def get_data():
-    data = load_all_data()
-    sources = get_backup_status_sources(data)
-    items, status = await load_daily_backup_items(sources)
-    if not isinstance(data.get("dashboard"), dict):
-        data["dashboard"] = {}
-    data["dashboard"]["backup_status_status"] = status
-    if items:
-        data["dashboard"]["daily_backup"] = items
-    return data
+    dashboard = load_dashboard_from_db()
+    total_storage_gb = compute_total_storage_gb()
+    if total_storage_gb is not None:
+        dashboard["total_storage_gb"] = total_storage_gb
+    groups = build_groups_from_db()
+    storage_nodes = load_storage_nodes_from_db()
+    return normalize_data({"dashboard": dashboard, "groups": groups, "storage_nodes": storage_nodes})
 
 
 @app.post("/api/save")
 async def save_data(payload: dict = Body(...)):
+    has_storage_nodes = isinstance(payload, dict) and "storage_nodes" in payload
     payload = normalize_data(payload)
     if isinstance(payload.get("dashboard"), dict):
         payload["dashboard"].pop("daily_backup", None)
         payload["dashboard"].pop("daily_backup_raw", None)
         payload["dashboard"].pop("backup_status_status", None)
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=4, ensure_ascii=False)
-    return {"status": "success"}
+    groups = normalize_groups_payload(payload)
+    storage_nodes = normalize_storage_nodes_payload(payload) if has_storage_nodes else None
+    validate_backup_ids_unique(groups)
+    try:
+        save_config_to_db({"dashboard": payload.get("dashboard", {})})
+        if storage_nodes is not None:
+            save_storage_nodes_to_db(storage_nodes)
+        save_groups_to_db(groups)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return load_all_data()
+
+
+@app.get("/api/config")
+async def get_config():
+    return load_all_data()
+
+
+@app.get("/api/db_status")
+async def get_db_status():
+    ok, error = check_db_connection()
+    return {
+        "ok": ok,
+        "error": error,
+        "db": {
+            "host": os.getenv("DB_HOST", "").strip(),
+            "port": int(os.getenv("DB_PORT", "3306")),
+            "name": os.getenv("DB_NAME", "").strip(),
+            "user": os.getenv("DB_USER", "").strip(),
+        },
+    }
+
+
+@app.get("/api/backups")
+async def list_backups(limit: int = 200):
+    limit = max(1, min(int(limit), 500))
+    event_limit = max(limit * 5, 200)
+    if DB_EVENT_QUERY_LIMIT > 0:
+        event_limit = min(event_limit, DB_EVENT_QUERY_LIMIT)
+    rows = load_events(limit=event_limit)
+    summaries = build_backup_summaries(rows)
+    latest_files = load_latest_files(list(summaries.keys()))
+    for backup_id, file_row in latest_files.items():
+        summaries[backup_id]["latest_file"] = file_row
+    items = list(summaries.values())
+    instance_map = load_db_instance_map()
+    backup_id_map = load_backup_id_map()
+    for summary in items:
+        summary["env"] = resolve_env(summary, instance_map, backup_id_map)
+        summary["mysql_version"] = resolve_mysql_version(summary, instance_map, backup_id_map)
+    items.sort(key=pick_latest_time, reverse=True)
+    return {"items": items[:limit]}
+
+
+@app.get("/api/backups/{backup_id}")
+async def get_backup(backup_id: str):
+    rows = load_events(backup_id=backup_id, limit=500)
+    summaries = build_backup_summaries(rows)
+    summary = summaries.get(backup_id, {"backup_id": backup_id})
+    latest_files = load_latest_files([backup_id])
+    if backup_id in latest_files:
+        summary["latest_file"] = latest_files[backup_id]
+    instance_map = load_db_instance_map()
+    summary["env"] = resolve_env(summary, instance_map)
+    summary["mysql_version"] = resolve_mysql_version(summary, instance_map)
+    return summary
+
+
+@app.get("/api/backups/{backup_id}/files")
+async def get_backup_files(backup_id: str, limit: int = 200, include_deleted: bool = False):
+    params = [backup_id]
+    sql = (
+        "SELECT backup_id, file_path, file_name, size_bytes, mysql_version, "
+        "created_at, last_seen_at, is_deleted, deleted_at, delete_reason, db_instance_id "
+        "FROM backup_file WHERE backup_id=%s"
+    )
+    if not include_deleted:
+        sql += " AND is_deleted=0"
+    sql += " ORDER BY created_at DESC"
+    if limit and int(limit) > 0:
+        sql += " LIMIT %s"
+        params.append(int(limit))
+    rows = db_fetch_rows(sql, params)
+    for row in rows:
+        row["download_url"] = build_download_url(row.get("file_path") or "")
+    return {"items": rows}
+
+
+@app.get("/api/backups/{backup_id}/events")
+async def get_backup_events(backup_id: str, limit: int = 200):
+    rows = load_events(backup_id=backup_id, limit=limit)
+    return {"items": [event_row_to_record(row) for row in rows]}
+
+
+@app.get("/api/events")
+async def get_events(
+    backup_id: str = "",
+    task_id: str = "",
+    event_type: str = "",
+    status: str = "",
+    limit: int = 200,
+):
+    rows = load_events(
+        backup_id=backup_id,
+        task_id=task_id,
+        event_type=event_type,
+        status=status,
+        limit=limit,
+    )
+    return {"items": [event_row_to_record(row) for row in rows]}
+
+
+@app.post("/api/tasks/verify")
+async def create_verify_task(payload: dict = Body(...)):
+    backup_id = payload.get("backup_id")
+    if not backup_id:
+        raise HTTPException(status_code=400, detail="backup_id is required")
+    task_id = create_task_event("verify", payload)
+    return {"task_id": task_id}
+
+
+@app.post("/api/tasks/restore")
+async def create_restore_task(payload: dict = Body(...)):
+    backup_id = payload.get("backup_id")
+    mode = payload.get("mode")
+    if not backup_id:
+        raise HTTPException(status_code=400, detail="backup_id is required")
+    if mode not in {"test", "overwrite"}:
+        raise HTTPException(status_code=400, detail="mode must be test or overwrite")
+    task_id = create_task_event("restore", payload)
+    return {"task_id": task_id}
+
+
+@app.post("/api/tasks/{task_id}/cancel")
+async def cancel_task(task_id: str, payload: dict = Body(None)):
+    payload = payload or {}
+    row = load_latest_task_row(task_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="task not found")
+    status = str(row.get("status") or "").lower()
+    if status in {"success", "failed", "canceled", "timeout"}:
+        return {"task_id": task_id, "status": status, "message": "task already finished"}
+    if status == "cancel_requested":
+        return {"task_id": task_id, "status": "cancel_requested"}
+    message = payload.get("message") or "cancel requested"
+    reason = payload.get("reason") or ""
+    cancel_by = payload.get("cancel_by") or "ui"
+    running_row = load_latest_running_task_row(task_id)
+    latest_payload = row.get("payload") or {}
+    running_payload = running_row.get("payload") or {}
+
+    def pick_payload_value(key):
+        value = running_payload.get(key)
+        if value is not None and value != "":
+            return value
+        value = latest_payload.get(key)
+        if value is not None and value != "":
+            return value
+        return None
+    event = {
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "task_id": task_id,
+        "type": row.get("type") or "",
+        "backup_id": row.get("backup_id") or "",
+        "executor": row.get("executor") or DEFAULT_EXECUTOR or "backend",
+        "status": "cancel_requested",
+        "message": message,
+        "cancel_reason": reason,
+        "cancel_by": cancel_by,
+        "force": True,
+    }
+    for key in [
+        "stage",
+        "progress",
+        "log_tail",
+        "log_file",
+        "heartbeat_time",
+        "workdir",
+        "container",
+        "target",
+        "backup_file",
+        "file",
+    ]:
+        value = pick_payload_value(key)
+        if value is not None:
+            event[key] = value
+    db_instance_id = row.get("db_instance_id")
+    if db_instance_id is not None and db_instance_id != "":
+        event["db_instance_id"] = db_instance_id
+    db_store.insert_event(event, db_instance_id=db_instance_id)
+    return {"task_id": task_id, "status": "cancel_requested"}
+
+
+@app.get("/api/tasks/{task_id}")
+async def get_task_status(task_id: str):
+    rows = db_fetch_rows(
+        "SELECT event_time, type, status, backup_id, task_id, payload "
+        "FROM backup_event WHERE task_id=%s "
+        "ORDER BY event_time DESC LIMIT 1",
+        (task_id,),
+    )
+    if not rows:
+        return {"task_id": task_id, "status": "not_found", "message": "no task event", "start_time": "", "end_time": ""}
+    status = task_row_to_status(rows[0])
+    if not status:
+        return {"task_id": task_id, "status": "not_found", "message": "no task event", "start_time": "", "end_time": ""}
+    return status
+
+
+@app.get("/api/assets")
+async def get_assets(url: str, path: str = ""):
+    if not url:
+        raise HTTPException(status_code=400, detail="url is required")
+    base_url = ensure_trailing_slash(url)
+    rel_path = path.lstrip("/")
+
+    try:
+        entries = await fetch_directory_entries(base_url, rel_path)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    dir_entries = [e for e in entries if e.get("is_dir")]
+    assets = []
+
+    if dir_entries:
+        backup_ids = []
+        for entry in dir_entries:
+            dir_name = str(entry.get("name") or "").strip("/")
+            if dir_name:
+                backup_ids.append(dir_name)
+        status_maps = load_status_maps_from_db(backup_ids)
+        for entry in dir_entries:
+            dir_name = str(entry.get("name") or "").strip("/")
+            if not dir_name:
+                continue
+            sub_dir = build_rel_path(rel_path, dir_name)
+            if sub_dir and not sub_dir.endswith("/"):
+                sub_dir = sub_dir + "/"
+            try:
+                sub_entries = await fetch_directory_entries(base_url, sub_dir)
+            except Exception:
+                sub_entries = []
+            assets.append(await build_asset_record(base_url, sub_dir, sub_entries, status_maps))
+    else:
+        rel_dir = rel_path
+        if rel_dir and not rel_dir.endswith("/"):
+            rel_dir = rel_dir + "/"
+        backup_id = rel_dir.strip("/").split("/")[-1] if rel_dir else ""
+        status_maps = load_status_maps_from_db([backup_id] if backup_id else [])
+        assets.append(await build_asset_record(base_url, rel_dir, entries, status_maps))
+
+    return {
+        "assets": assets,
+        "path": rel_path,
+        "source": base_url,
+    }
 
 
 @app.get("/api/list")

@@ -103,13 +103,16 @@
 
         <main class="flex-1 flex flex-col overflow-hidden bg-white">
             <header class="h-20 border-b flex items-center px-8 gap-6 justify-between">
-                <div v-if="currentNode" class="flex items-center gap-1 text-sm font-bold text-slate-400 overflow-hidden min-w-0">
-                    <span @click="setPath('')" class="cursor-pointer hover:text-blue-600 transition flex-shrink-0">ROOT</span>
-                    <div v-for="(s, i) in pathSegments" :key="i" class="flex items-center min-w-0">
-                        <span class="mx-2 opacity-30">/</span>
-                        <span @click="goToSegment(i)" class="cursor-pointer hover:text-blue-600 transition truncate">{{ s }}</span>
+                <div v-if="currentNode" class="flex flex-col min-w-0">
+                    <div class="text-[10px] font-black uppercase tracking-widest text-slate-400 truncate">业务系统 {{ currentGroupName || '未分组' }} · {{ currentNode.name }}</div>
+                    <div class="flex items-center gap-1 text-sm font-bold text-slate-400 overflow-hidden min-w-0">
+                        <span @click="setPath('')" class="cursor-pointer hover:text-blue-600 transition flex-shrink-0">ROOT</span>
+                        <div v-for="(s, i) in pathSegments" :key="i" class="flex items-center min-w-0">
+                            <span class="mx-2 opacity-30">/</span>
+                            <span @click="goToSegment(i)" class="cursor-pointer hover:text-blue-600 transition truncate">{{ s }}</span>
+                        </div>
+                        <button v-if="currentNode && currentNode.url" @click="copyCurrentPath" class="ml-4 p-1.5 bg-slate-50 hover:bg-blue-50 rounded-lg text-slate-400 hover:text-blue-600 transition flex-shrink-0" title="复制当前路径">复制</button>
                     </div>
-                    <button v-if="currentNode && currentNode.url" @click="copyCurrentPath" class="ml-4 p-1.5 bg-slate-50 hover:bg-blue-50 rounded-lg text-slate-400 hover:text-blue-600 transition flex-shrink-0" title="复制当前路径">复制</button>
                 </div>
                 <div v-else class="flex flex-col">
                     <span class="text-[10px] font-black uppercase tracking-widest text-slate-400">业务备份中心</span>
@@ -202,31 +205,97 @@
                                     <tr class="text-[10px] font-black text-slate-400 uppercase tracking-widest">
                                         <th class="px-4 py-3">业务</th>
                                         <th class="px-3 py-3">环境</th>
+                                        <th class="px-3 py-3">MySQL版本</th>
                                         <th class="px-3 py-3">备份状态</th>
                                         <th class="px-3 py-3">备份时间</th>
                                         <th class="px-3 py-3">备份大小</th>
                                         <th class="px-3 py-3">校验状态</th>
                                         <th class="px-3 py-3">校验时间</th>
                                         <th class="px-3 py-3">校验汇总</th>
+                                        <th class="px-3 py-3">下载链接</th>
                                     </tr>
                                 </thead>
                                 <tbody class="divide-y divide-slate-50">
                                     <tr v-for="row in dailyBackupTableRows" :key="row.biz" class="text-[10px] text-slate-600">
                                         <td class="px-4 py-3 font-bold text-slate-700">{{ row.biz }}</td>
                                         <td class="px-3 py-3">{{ row.env }}</td>
+                                        <td class="px-3 py-3">{{ row.mysqlVersion }}</td>
                                         <td class="px-3 py-3 font-bold" :class="row.backupTone">{{ row.backupStatus }}</td>
                                         <td class="px-3 py-3">{{ row.backupTime }}</td>
                                         <td class="px-3 py-3">{{ row.backupSize }}</td>
                                         <td class="px-3 py-3 font-bold" :class="row.verifyTone">{{ row.verifyStatus }}</td>
                                         <td class="px-3 py-3">{{ row.verifyTime }}</td>
                                         <td class="px-3 py-3">{{ row.verifySummary }}</td>
+                                        <td class="px-3 py-3">
+                                            <a v-if="row.downloadUrl" :href="row.downloadUrl" target="_blank" class="text-blue-600 hover:underline">下载</a>
+                                            <span v-else>-</span>
+                                        </td>
                                     </tr>
                                 </tbody>
                             </table>
                         </div>
                     </section>
+
+                    <section class="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <h3 class="text-sm font-black text-slate-700">备份资产聚合</h3>
+                                <div class="text-[10px] font-black text-slate-400">{{ dashboardAssetsHint }}</div>
+                            </div>
+                            <button @click="loadDashboardAssets" :disabled="dashboardAssetsLoading" class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest border border-slate-200 text-slate-500 hover:text-blue-600 hover:border-blue-200 transition disabled:opacity-40">刷新资产</button>
+                        </div>
+                        <div v-if="dashboardAssetsLoading" class="mt-4 text-[10px] text-slate-400">正在加载资产聚合...</div>
+                        <div v-else-if="dashboardAssetRows.length === 0" class="mt-4 text-[10px] text-slate-400">暂无资产聚合数据</div>
+                        <div v-else class="mt-4 overflow-x-auto rounded-2xl border border-slate-100">
+                            <table class="w-full text-left min-w-[980px]">
+                                <thead class="bg-slate-50/80 border-b">
+                                    <tr class="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                                        <th class="px-4 py-3">业务线</th>
+                                        <th class="px-3 py-3">节点</th>
+                                        <th class="px-3 py-3">备份ID</th>
+                                        <th class="px-3 py-3">压缩包</th>
+                                        <th class="px-3 py-3">日志</th>
+                                        <th class="px-3 py-3 text-right">大小</th>
+                                        <th class="px-3 py-3">备份状态</th>
+                                        <th class="px-3 py-3">校验状态</th>
+                                        <th class="px-3 py-3">还原状态</th>
+                                        <th class="px-3 py-3">更新时间</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-slate-50">
+                                    <tr v-for="row in dashboardAssetRows" :key="row.key" class="text-[10px] text-slate-600">
+                                        <td class="px-4 py-3">{{ row.group }}</td>
+                                        <td class="px-3 py-3">{{ row.node }}</td>
+                                        <td class="px-3 py-3 font-bold text-slate-700">{{ row.backupId }}</td>
+                                        <td class="px-3 py-3">
+                                            <span class="block max-w-[180px] truncate" :title="row.tarName">{{ row.tarName }}</span>
+                                        </td>
+                                        <td class="px-3 py-3">
+                                            <div class="flex items-center gap-2">
+                                                <span class="block max-w-[140px] truncate" :title="row.logName">{{ row.logName }}</span>
+                                                <button v-if="row.logUrl" @click="viewFileUrl(row.logUrl, row.logName)" class="text-[10px] font-bold text-blue-600 hover:text-blue-700 transition">查看</button>
+                                            </div>
+                                        </td>
+                                        <td class="px-3 py-3 text-right">{{ row.backupSize }}</td>
+                                        <td class="px-3 py-3 font-bold" :class="row.backupTone">{{ row.backupStatus }}</td>
+                                        <td class="px-3 py-3 font-bold" :class="row.verifyTone">{{ row.verifyStatus }}</td>
+                                        <td class="px-3 py-3 font-bold" :class="row.restoreTone">{{ row.restoreStatus }}</td>
+                                        <td class="px-3 py-3">{{ row.backupTime }}</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div v-if="dashboardAssetsError" class="mt-4 text-[10px] text-red-500">{{ dashboardAssetsError }}</div>
+                    </section>
                 </div>
                 <div v-else>
+                <div class="mb-4 flex items-center justify-between">
+                    <div>
+                        <div class="text-[10px] font-black uppercase tracking-widest text-slate-400">详细信息</div>
+                        <div class="text-sm font-bold text-slate-700">{{ currentGroupName || '未分组' }} · {{ currentNode.name }}</div>
+                    </div>
+                    <div class="text-[10px] text-slate-400">仅显示压缩文件与日志</div>
+                </div>
                 <div v-if="isLoading" class="absolute inset-0 z-20 bg-white/60 backdrop-blur-[1px] flex items-center justify-center transition-all">
                     <div class="flex flex-col items-center">
                         <div class="w-10 h-10 border-4 border-blue-100 border-t-blue-600 rounded-full animate-spin"></div>
@@ -234,37 +303,80 @@
                     </div>
                 </div>
 
+                
                 <div class="rounded-3xl border border-slate-100 overflow-hidden shadow-sm">
                     <table class="w-full text-left">
                         <thead class="bg-slate-50/80 sticky top-0 z-10">
                             <tr class="text-[10px] font-black text-slate-400 uppercase tracking-widest border-b">
                                 <th class="px-6 py-4 w-10">
-                                    <input type="checkbox" :checked="allSelected" @change="toggleAllSelection" class="rounded border-slate-300 text-blue-600">
+                                    <input type="checkbox" :checked="allAssetsSelected" @change="toggleAllSelection" class="rounded border-slate-300 text-blue-600">
                                 </th>
-                                <th class="px-2 py-4 cursor-pointer hover:text-blue-600 transition" @click="toggleSort('name')">名称 {{ sort.key==='name'?(sort.order==='asc'?'↑':'↓'):'' }}</th>
-                                <th class="px-8 py-4 cursor-pointer hover:text-blue-600 transition" @click="toggleSort('date')">最后修改</th>
-                                <th class="px-8 py-4 text-right cursor-pointer hover:text-blue-600 transition" @click="toggleSort('size_bytes')">大小</th>
+                                <th class="px-2 py-4">备份</th>
+                                <th class="px-8 py-4">备份时间</th>
+                                <th class="px-8 py-4">最后修改</th>
+                                <th class="px-8 py-4 text-right">大小</th>
+                                <th class="px-8 py-4">校验</th>
+                                <th class="px-8 py-4">还原</th>
                                 <th class="px-8 py-4 text-right">操作</th>
                             </tr>
                         </thead>
+
                         <tbody class="divide-y divide-slate-50">
-                            <tr v-for="f in filteredFiles" :key="f.name" 
-                                @contextmenu.prevent="showContextMenu($event, f)"
+                            <!-- 目录：仍保留，用于进入更深层（比如 cluster / 实例目录） -->
+                            <tr v-for="d in dirEntries" :key="'dir-' + d.name"
+                                @contextmenu.prevent="showContextMenu($event, d)"
                                 class="group hover:bg-blue-50/30 transition-colors">
-                                <td class="px-6 py-4">
-                                    <input type="checkbox" v-model="selectedFileNames" :value="f.name" class="rounded border-slate-300">
-                                </td>
+                                <td class="px-6 py-4"></td>
                                 <td class="px-2 py-4 flex items-center min-w-0">
-                                    <span class="mr-4 text-xl opacity-60 flex-shrink-0">{{ f.is_dir ? '目录' : getFileIcon(f.name) }}</span>
-                                    <button v-if="f.is_dir" @click="enterDir(f.name)" class="font-bold text-slate-700 hover:text-blue-600 transition truncate hover:underline underline-offset-4" v-html="highlight(f.name)"></button>
-                                    <span v-else class="text-slate-600 font-medium truncate" v-html="highlight(f.name)"></span>
+                                    <span class="mr-4 text-xl opacity-60 flex-shrink-0">目录</span>
+                                    <button @click="enterDir(d.name)" class="font-bold text-slate-700 hover:text-blue-600 transition truncate hover:underline underline-offset-4" v-html="highlight(d.name)"></button>
                                 </td>
-                                <td class="px-8 py-4 text-[11px] font-mono text-slate-400">{{ f.date }}</td>
-                                <td class="px-8 py-4 text-[11px] text-right text-slate-400 uppercase">{{ f.size }}</td>
+                                <td class="px-8 py-4 text-[11px] font-mono text-slate-300">-</td>
+                                <td class="px-8 py-4 text-[11px] font-mono text-slate-300">{{ d.date || '-' }}</td>
+                                <td class="px-8 py-4 text-[11px] text-right text-slate-300 uppercase">{{ d.size || '-' }}</td>
+                                <td class="px-8 py-4 text-[11px] text-slate-300">-</td>
+                                <td class="px-8 py-4 text-[11px] text-slate-300">-</td>
                                 <td class="px-8 py-4 text-right relative">
                                     <div class="flex justify-end gap-2">
-                                        <button v-if="!f.is_dir" @click.stop="viewFile(f.name)" class="hidden md:block px-3 py-1.5 bg-white border rounded-lg text-[10px] font-black hover:bg-slate-50 transition shadow-sm">预览</button>
-                                        <button @click.stop="showActionMenu($event, f)" class="p-1.5 hover:bg-blue-100 rounded-full text-slate-400 hover:text-blue-600 transition">
+                                        <button @click.stop="showActionMenu($event, d)" class="p-1.5 hover:bg-blue-100 rounded-full text-slate-400 hover:text-blue-600 transition">
+                                            <span class="text-lg leading-none">...</span>
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
+
+                            <!-- 资产：一次备份（tar + 可选 log） -->
+                            <tr v-for="a in filteredAssets" :key="'asset-' + a.id"
+                                @contextmenu.prevent="showContextMenu($event, assetToMenuFile(a))"
+                                class="group hover:bg-blue-50/30 transition-colors">
+                                <td class="px-6 py-4">
+                                    <input type="checkbox" v-model="selectedAssetIds" :value="a.id" class="rounded border-slate-300">
+                                </td>
+
+                                <td class="px-2 py-4 flex items-center min-w-0">
+                                    <span class="mr-4 text-xl opacity-60 flex-shrink-0">FILE</span>
+                                    <div class="min-w-0">
+                                        <div class="font-bold text-slate-700 truncate" v-html="highlight(assetTitle(a))"></div>
+                                        <div class="text-[10px] text-slate-400 mt-1 truncate">
+                                            <span v-if="a.tar" class="mr-2">tar</span>
+                                            <span v-if="a.log" class="mr-2">log</span>
+                                        </div>
+                                    </div>
+                                </td>
+
+                                <td class="px-8 py-4 text-[11px] font-mono text-slate-400">{{ assetBackupTime(a) }}</td>
+                                <td class="px-8 py-4 text-[11px] font-mono text-slate-400">{{ assetLastModified(a) }}</td>
+                                <td class="px-8 py-4 text-[11px] text-right text-slate-400 uppercase">{{ assetSize(a) }}</td>
+
+                                <td class="px-8 py-4 text-[11px] font-bold text-slate-500">{{ assetVerifyLabel(a) }}</td>
+                                <td class="px-8 py-4 text-[11px] font-bold text-slate-500">{{ assetRestoreLabel(a) }}</td>
+
+                                <td class="px-8 py-4 text-right relative">
+                                    <div class="flex justify-end gap-2">
+                                        <button v-if="a.log" @click.stop="viewFile(a.log.name)" class="hidden md:block px-3 py-1.5 bg-white border rounded-lg text-[10px] font-black hover:bg-slate-50 transition shadow-sm">预览</button>
+                                        <button v-if="a.tar" @click.stop="startVerify({name: a.tar.name})" class="hidden md:block px-3 py-1.5 bg-white border rounded-lg text-[10px] font-black text-emerald-700 hover:bg-emerald-50 transition shadow-sm">校验</button>
+                                        <button v-if="a.tar" @click.stop="startRestore({name: a.tar.name})" class="hidden md:block px-3 py-1.5 bg-white border rounded-lg text-[10px] font-black text-amber-700 hover:bg-amber-50 transition shadow-sm">还原</button>
+                                        <button @click.stop="showActionMenu($event, assetToMenuFile(a))" class="p-1.5 hover:bg-blue-100 rounded-full text-slate-400 hover:text-blue-600 transition">
                                             <span class="text-lg leading-none">...</span>
                                         </button>
                                     </div>
@@ -273,6 +385,7 @@
                         </tbody>
                     </table>
                 </div>
+
                 </div>
             </div>
 
@@ -291,10 +404,10 @@
             </transition>
 
             <transition name="toast">
-                <div v-if="selectedFileNames.length > 0 && !dlTask.show" class="fixed bottom-10 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-md text-white px-8 py-4 rounded-3xl shadow-2xl flex items-center gap-8 z-[60]">
-                    <span class="text-[10px] font-black uppercase text-blue-400">已选 {{ selectedFileNames.length }} 项</span>
+                <div v-if="selectedAssetIds.length > 0 && !dlTask.show" class="fixed bottom-10 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-md text-white px-8 py-4 rounded-3xl shadow-2xl flex items-center gap-8 z-[60]">
+                    <span class="text-[10px] font-black uppercase text-blue-400">已选 {{ selectedAssetIds.length }} 项</span>
                     <button @click="batchDownload" class="text-[10px] font-black hover:text-blue-400 transition uppercase">打包下载 (ZIP)</button>
-                    <button @click="selectedFileNames = []" class="text-[10px] font-black hover:text-red-400 transition uppercase">取消</button>
+                    <button @click="selectedAssetIds = []" class="text-[10px] font-black hover:text-red-400 transition uppercase">取消</button>
                 </div>
             </transition>
 
@@ -309,12 +422,20 @@
                         <span>{{ menu.file.is_dir ? '目录' : '文件' }}</span>
                     </div>
 
-                    <button v-if="!menu.file.is_dir" @click="handleAction('view')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-blue-50 flex items-center gap-2 transition-colors">
+                    <button v-if="!menu.file.is_dir && (isLogFile(menu.file.name) || (menu.file._asset && menu.file._asset.log))" @click="handleAction('view')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-blue-50 flex items-center gap-2 transition-colors">
                         <span>预览</span> 预览内容
                     </button>
                     
                     <button v-if="!menu.file.is_dir" @click="handleAction('download')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-blue-50 flex items-center gap-2 transition-colors">
                         <span>下载</span> 直接下载
+                    </button>
+
+                    <button v-if="!menu.file.is_dir && isTarFile(menu.file.name)" @click="handleAction('verify')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-emerald-50 flex items-center gap-2 transition-colors font-bold text-emerald-600">
+                        <span>校验</span> 发起校验
+                    </button>
+
+                    <button v-if="!menu.file.is_dir && isTarFile(menu.file.name)" @click="handleAction('restore')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-amber-50 flex items-center gap-2 transition-colors font-bold text-amber-600">
+                        <span>还原</span> 发起还原
                     </button>
 
                     <button v-if="menu.file.is_dir" @click="handleAction('zip')" class="w-full text-left px-4 py-2.5 text-xs hover:bg-blue-50 flex items-center gap-2 transition-colors font-bold text-blue-600">
@@ -364,29 +485,6 @@
                             </div>
                         </div>
                     </section>
-                    <section class="space-y-4">
-                        <div class="flex flex-wrap items-center gap-2">
-                            <h4 class="text-xs font-black uppercase tracking-widest text-slate-400">每日备份状态数据源</h4>
-                            <span class="text-[10px] font-black" :class="backupStatusHint.tone">{{ backupStatusHint.text }}</span>
-                            <button @click="addBackupSource" class="ml-auto px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest border border-slate-200 text-slate-500 hover:text-blue-600 hover:border-blue-200 transition">新增数据源</button>
-                        </div>
-                        <div v-if="backupStatusSources.length === 0" class="text-[10px] text-slate-400">暂无数据源</div>
-                        <div v-for="(source, sIdx) in backupStatusSources" :key="`backup-source-${sIdx}`" class="rounded-2xl border border-slate-100 p-4 space-y-3">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <div class="text-[10px] font-black uppercase tracking-widest text-slate-400">数据源 {{ sIdx + 1 }}</div>
-                                <button @click="removeBackupSource(sIdx)" class="px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border border-red-100 text-red-500 hover:bg-red-50 transition">移除</button>
-                            </div>
-                            <div class="grid gap-3">
-                                <input v-model="source.url" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="URL (Nginx 暴露)">
-                                <input v-model="source.file" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="本地 JSONL 路径">
-                                <div class="grid gap-3 md:grid-cols-2">
-                                    <input v-model="source.env" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="环境标签">
-                                    <input v-model.number="source.max_items" type="number" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="最大条数">
-                                </div>
-                                <input v-model.number="source.timeout" type="number" class="border border-slate-200 rounded-lg px-3 py-2 text-[10px] outline-none focus:ring-2 ring-blue-500/10" placeholder="读取超时(秒)">
-                            </div>
-                        </div>
-                    </section>
                 </div>
                 <div class="px-6 py-4 border-t flex justify-end gap-2">
                     <button @click="closeConfig" class="px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest border border-slate-200 text-slate-500 hover:text-slate-700 transition">取消</button>
@@ -431,10 +529,18 @@
                     form: { name: '', url: '' },
                     preview: { show: false, filename: '', content: '' },
                     isLoading: false, toasts: [],
-                    selectedFileNames: [], 
+                    selectedAssetIds: [], 
                     menu: { show: false, x: 0, y: 0, file: null },
                     dlTask: { show: false, percent: 0, statusText: '', taskId: null },
-                    config: { show: false }
+                    config: { show: false },
+                    dashboardAssets: [],
+                    dashboardAssetsLoading: false,
+                    dashboardAssetsError: '',
+                    dashboardAssetsUpdatedAt: '',
+                    backupSummaries: [],
+                    backupSummariesLoading: false,
+                    backupSummariesError: '',
+                    backupsUpdatedAt: ''
                 }
             },
             computed: {
@@ -448,7 +554,67 @@
                     }
                     return list.sort((a, b) => this.sortFn(a, b));
                 },
-                allSelected() { return this.filteredFiles.length > 0 && this.selectedFileNames.length === this.filteredFiles.length; },
+                dirEntries() {
+                    return this.filteredFiles.filter(f => f && f.is_dir);
+                },
+                assets() {
+                    // 把当前目录下的“文件”聚合成“备份资产（一次备份 = tar + log）”
+                    const list = this.filteredFiles.filter(f => f && !f.is_dir);
+                    const map = new Map();
+
+                    for (const f of list) {
+                        const info = this.parseAssetFromFilename(f.name);
+                        if (!info) continue;
+
+                        const { id, node, port, ts, ext } = info;
+                        if (!map.has(id)) {
+                            map.set(id, {
+                                id,
+                                node,
+                                port,
+                                ts,
+                                tar: null,
+                                log: null,
+                                // 这里先给占位，后续你接入 verify/restore 状态 API 时直接填
+                                verify: { status: "never", time: "" },
+                                restore: { status: "never", time: "" }
+                            });
+                        }
+                        const asset = map.get(id);
+
+                        if (ext === "log") asset.log = f;
+                        else if (this.isTarFile(f.name)) asset.tar = f;
+                        else asset.tar = asset.tar || f;
+                    }
+
+                    // 只展示“真正的一次备份”（至少有 tar）
+                    return Array.from(map.values())
+                        .filter(a => a.tar)
+                        .sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+                },
+                filteredAssets() {
+                    // search 已经在 filteredFiles 里过滤过了（按文件名），这里再兜底一次按 asset 关键字段过滤
+                    if (!this.search) return this.assets;
+                    const kws = this.search.toLowerCase().split(/\s+/).filter(Boolean);
+                    return this.assets.filter(a => {
+                        const hay = `${a.node}_${a.port}_${a.ts}`.toLowerCase();
+                        return kws.every(kw => hay.includes(kw));
+                    });
+                },
+                allAssetsSelected() {
+                    return this.filteredAssets.length > 0 && this.selectedAssetIds.length === this.filteredAssets.length;
+                },
+                currentGroupName() {
+                    if (!this.currentNode) return '';
+                    const groups = Array.isArray(this.data.groups) ? this.data.groups : [];
+                    for (const group of groups) {
+                        const nodes = Array.isArray(group.nodes) ? group.nodes : [];
+                        for (const node of nodes) {
+                            if (node.url === this.currentNode.url) return group.name || '';
+                        }
+                    }
+                    return '';
+                },
                 nodeStats() {
                     const stats = { total: 0, online: 0, offline: 0, testing: 0 };
                     const groups = Array.isArray(this.data.groups) ? this.data.groups : [];
@@ -512,85 +678,100 @@
                     const drill = (this.data.dashboard && this.data.dashboard.restore_drill) ? this.data.dashboard.restore_drill : {};
                     return drill.date || '-';
                 },
-                backupStatusSources() {
-                    const dashboard = this.data.dashboard || {};
-                    return Array.isArray(dashboard.backup_status_sources) ? dashboard.backup_status_sources : [];
-                },
-                backupStatusHint() {
-                    const status = (this.data.dashboard && this.data.dashboard.backup_status_status) ? this.data.dashboard.backup_status_status : {};
-                    if (status.status === 'ok') return { text: status.message || '读取成功', tone: 'text-emerald-600' };
-                    if (status.status === 'partial') return { text: status.message || '部分可用', tone: 'text-amber-600' };
-                    if (status.status === 'empty') return { text: status.message || '无有效数据', tone: 'text-amber-500' };
-                    if (status.status === 'error') return { text: status.message || '数据源不可用', tone: 'text-red-500' };
-                    if (status.status === 'unset') return { text: status.message || '未配置数据源', tone: 'text-slate-400' };
-                    return { text: status.message || '未读取', tone: 'text-slate-400' };
-                },
-
                 dailyBackupSource() {
-                    const dashboard = this.data.dashboard || {};
-                    const status = (this.data.dashboard && this.data.dashboard.backup_status_status) ? this.data.dashboard.backup_status_status : {};
-                    if (Array.isArray(status.sources) && status.sources.length > 1) return `多数据源 (${status.sources.length})`;
-                    if (Array.isArray(dashboard.backup_status_sources) && dashboard.backup_status_sources.length > 1) {
-                        return `多数据源 (${dashboard.backup_status_sources.length})`;
-                    }
-                    if (status.source === 'url') return 'URL';
-                    if (status.source === 'file') return '文件';
-                    if (status.status === 'unset') return '未配置';
-                    if (Array.isArray(dashboard.backup_status_sources) && dashboard.backup_status_sources.length === 1) {
-                        const one = dashboard.backup_status_sources[0] || {};
-                        if (one.url) return 'URL';
-                        if (one.file) return '文件';
-                    }
-                    return status.source || '未知';
+                    return 'MySQL';
                 },
                 dailyBackupTableRows() {
-                    const dashboard = this.data.dashboard || {};
-                    const sources = Array.isArray(dashboard.backup_status_sources) ? dashboard.backup_status_sources : [];
-                    const defaultEnv = sources.length ? (sources[0].env || '') : ((dashboard.backup_status && dashboard.backup_status.env) ? dashboard.backup_status.env : '');
-                    let items = [];
-                    if (Array.isArray(dashboard.daily_backup)) {
-                        items = this.normalizeDailyCards(dashboard.daily_backup, defaultEnv);
-                    } else if (typeof dashboard.daily_backup_raw === 'string') {
-                        items = this.parseDailyBackupText(dashboard.daily_backup_raw, defaultEnv);
+                    const items = Array.isArray(this.backupSummaries) ? this.backupSummaries : [];
+                    return items.map(summary => {
+                        const backup = summary.latest_backup || {};
+                        const verify = summary.latest_verify || {};
+                        const latestFile = summary.latest_file || {};
+                        const backupMeta = this.assetStatusMeta({ status: backup.status, time: backup.event_time });
+                        const verifyMeta = this.assetStatusMeta({ status: verify.status, time: verify.event_time });
+                        const size = backup.size || latestFile.size_bytes;
+                        const backupSize = size ? this.formatBytes(size) : '-';
+                        const total = verify.total;
+                        const ok = verify.success_count;
+                        const failed = verify.failed;
+                        const verifySummary = (total !== undefined || ok !== undefined || failed !== undefined)
+                            ? `总计: ${total || 0} | 成功: ${ok || 0} | 失败: ${failed || 0}`
+                            : '-';
+                        const env = summary.env || backup.db_instance_id || latestFile.db_instance_id || '-';
+                        const mysqlVersion = summary.mysql_version || backup.mysql_version || latestFile.mysql_version || '-';
+                        const downloadUrl = latestFile.download_url || '';
+                        return {
+                            biz: summary.backup_id || '-',
+                            env,
+                            mysqlVersion,
+                            backupStatus: backupMeta.label,
+                            backupTone: backupMeta.tone,
+                            backupTime: backupMeta.time,
+                            backupSize,
+                            verifyStatus: verifyMeta.label,
+                            verifyTone: verifyMeta.tone,
+                            verifyTime: verifyMeta.time,
+                            verifySummary,
+                            downloadUrl
+                        };
+                    }).sort((a, b) => a.biz.localeCompare(b.biz));
+                },
+                dashboardAssetsHint() {
+                    if (this.dashboardAssetsLoading) return "正在加载...";
+                    const nodeCount = Array.isArray(this.dashboardAssets) ? this.dashboardAssets.length : 0;
+                    const assetCount = this.dashboardAssetRows.length;
+                    const parts = [];
+                    if (!nodeCount && !assetCount) {
+                        parts.push("未加载");
+                    } else {
+                        parts.push(`节点 ${nodeCount}`);
+                        parts.push(`资产 ${assetCount}`);
                     }
-                    const map = new Map();
-                    const pickLatest = (current, candidate) => {
-                        if (!current) return candidate;
-                        const currentKey = this.timeToKey(this.getDailyTime(current) || current.time || '');
-                        const candidateKey = this.timeToKey(this.getDailyTime(candidate) || candidate.time || '');
-                        return candidateKey >= currentKey ? candidate : current;
-                    };
-                    items.forEach(card => {
-                        const biz = this.extractDailyBiz(card) || 'unknown';
-                        const entry = map.get(biz) || { biz, env: '', backup: null, verify: null };
-                        if (card.env && !entry.env) entry.env = card.env;
-                        if (this.isVerifyCard(card)) {
-                            entry.verify = pickLatest(entry.verify, card);
-                        } else {
-                            entry.backup = pickLatest(entry.backup, card);
-                        }
-                        map.set(biz, entry);
-                    });
+                    if (this.dashboardAssetsUpdatedAt) parts.push(`更新 ${this.dashboardAssetsUpdatedAt}`);
+                    return parts.join(" · ");
+                },
+                dashboardAssetRows() {
+                    const sources = Array.isArray(this.dashboardAssets) ? this.dashboardAssets : [];
                     const rows = [];
-                    map.forEach(entry => {
-                        const backup = entry.backup;
-                        const verify = entry.verify;
-                        const backupStatus = backup ? this.getDailyStatusLabel(backup) : '-';
-                        const verifyStatus = verify ? this.getDailyStatusLabel(verify) : '-';
-                        rows.push({
-                            biz: entry.biz,
-                            env: entry.env || '-',
-                            backupStatus,
-                            backupTone: this.getDailyStatusTone(backupStatus),
-                            backupTime: backup ? this.getDailyTime(backup) : '-',
-                            backupSize: backup ? this.getDailySize(backup) : '-',
-                            verifyStatus,
-                            verifyTone: this.getDailyStatusTone(verifyStatus),
-                            verifyTime: verify ? this.getDailyTime(verify) : '-',
-                            verifySummary: verify ? this.getDailySummary(verify) : '-'
+                    sources.forEach(source => {
+                        const assets = Array.isArray(source.assets) ? source.assets : [];
+                        assets.forEach(asset => {
+                            const backup = asset && asset.status ? asset.status.backup : null;
+                            const verify = asset && asset.status ? asset.status.verify : null;
+                            const restore = asset && asset.status ? asset.status.restore : null;
+                            const backupMeta = this.assetStatusMeta(backup);
+                            const verifyMeta = this.assetStatusMeta(verify);
+                            const restoreMeta = this.assetStatusMeta(restore);
+                            const backupId = this.assetBackupId(asset) || "-";
+                            const backupTime = backupMeta.time !== "-" ? backupMeta.time : ((asset.tar && asset.tar.date) ? asset.tar.date : "-");
+                            rows.push({
+                                key: `${source.group || ''}-${source.node || ''}-${backupId}-${(asset.tar && asset.tar.name) || (asset.log && asset.log.name) || ''}`,
+                                group: source.group || "-",
+                                node: source.node || "-",
+                                backupId,
+                                tarName: asset.tar ? asset.tar.name : "-",
+                                logName: asset.log ? asset.log.name : "-",
+                                logUrl: asset.log ? asset.log.url : "",
+                                backupStatus: backupMeta.label,
+                                backupTone: backupMeta.tone,
+                                backupTime,
+                                backupSize: this.assetBackupSize(asset, backup),
+                                verifyStatus: verifyMeta.label,
+                                verifyTone: verifyMeta.tone,
+                                restoreStatus: restoreMeta.label,
+                                restoreTone: restoreMeta.tone
+                            });
                         });
                     });
-                    return rows.sort((a, b) => a.biz.localeCompare(b.biz));
+                    return rows.sort((a, b) => {
+                        const groupCmp = a.group.localeCompare(b.group);
+                        if (groupCmp) return groupCmp;
+                        const nodeCmp = a.node.localeCompare(b.node);
+                        if (nodeCmp) return nodeCmp;
+                        const timeCmp = this.timeToKey(b.backupTime).localeCompare(this.timeToKey(a.backupTime));
+                        if (timeCmp) return timeCmp;
+                        return a.backupId.localeCompare(b.backupId);
+                    });
                 }
             },
             methods: {
@@ -603,35 +784,6 @@
                     const data = target || this.data;
                     if (!data.dashboard || typeof data.dashboard !== 'object') data.dashboard = {};
                     const dashboard = data.dashboard;
-                    const legacy = (dashboard.backup_status && typeof dashboard.backup_status === 'object') ? dashboard.backup_status : {};
-                    if (!Array.isArray(dashboard.backup_status_sources)) {
-                        dashboard.backup_status_sources = [Object.assign({}, legacy)];
-                    }
-                    dashboard.backup_status_sources = dashboard.backup_status_sources.filter(source => source && typeof source === 'object');
-                    dashboard.backup_status_sources.forEach(source => {
-                        if (source.url === undefined) source.url = '';
-                        if (source.file === undefined) source.file = '';
-                        if (source.env === undefined) source.env = '';
-                        if (source.max_items === undefined) source.max_items = 200;
-                        if (source.timeout === undefined) source.timeout = 6;
-                    });
-                    if (dashboard.backup_status_sources.length > 0) {
-                        const head = dashboard.backup_status_sources[0];
-                        dashboard.backup_status = {
-                            url: head.url || '',
-                            file: head.file || '',
-                            env: head.env || '',
-                            max_items: head.max_items === undefined ? 200 : head.max_items,
-                            timeout: head.timeout === undefined ? 6 : head.timeout
-                        };
-                    } else {
-                        if (!dashboard.backup_status || typeof dashboard.backup_status !== 'object') dashboard.backup_status = {};
-                        if (dashboard.backup_status.url === undefined) dashboard.backup_status.url = '';
-                        if (dashboard.backup_status.file === undefined) dashboard.backup_status.file = '';
-                        if (dashboard.backup_status.env === undefined) dashboard.backup_status.env = '';
-                        if (dashboard.backup_status.max_items === undefined) dashboard.backup_status.max_items = 200;
-                        if (dashboard.backup_status.timeout === undefined) dashboard.backup_status.timeout = 6;
-                    }
                     if (!dashboard.restore_drill || typeof dashboard.restore_drill !== 'object') dashboard.restore_drill = {};
                     if (dashboard.restore_drill.date === undefined) dashboard.restore_drill.date = '';
                     if (dashboard.restore_drill.status === undefined) dashboard.restore_drill.status = 'unknown';
@@ -651,9 +803,126 @@
                     const archives = ['.zip', '.gz', '.tgz', '.tar', '.tar.gz', '.tar.bz2', '.bz2', '.xz', '.7z', '.rar'];
                     return archives.some(ext => lower.endsWith(ext));
                 },
+                isLogFile(name) {
+                    const lower = String(name || '').toLowerCase();
+                    return lower.endsWith('.log');
+                },
+                isTarFile(name) {
+                    const lower = String(name || '').toLowerCase();
+                    return (
+                        lower.endsWith('.tar') ||
+                        lower.endsWith('.tar.gz') ||
+                        lower.endsWith('.tgz') ||
+                        lower.endsWith('.tar.bz2') ||
+                        lower.endsWith('.tar.xz')
+                    );
+                },
+                parseAssetFromFilename(filename) {
+                    // 支持：
+                    // xzyc4-224_3306_20251224160002.tar
+                    // xzyc4-224_3306_20251224160002.log
+                    // xzyc4-224_3306_20251224160002.tar.gz
+                    const name = String(filename || '');
+                    const m = name.match(/^(.+?)_(\d{2,5})_(\d{14})(?:\.(log|tar|tgz|tar\.gz|tar\.bz2|tar\.xz|gz|zip|bz2|xz))$/i);
+                    if (!m) return null;
+
+                    const node = m[1];
+                    const port = m[2];
+                    const ts = m[3];
+                    const extRaw = (m[4] || '').toLowerCase();
+
+                    const ext = extRaw === 'log' ? 'log' : 'tar';
+                    const id = `${node}_${port}_${ts}`;
+                    return { id, node, port, ts, ext };
+                },
+                formatTs14(ts) {
+                    const t = String(ts || '');
+                    if (!/^\d{14}$/.test(t)) return t;
+                    const y = t.slice(0, 4);
+                    const mo = t.slice(4, 6);
+                    const d = t.slice(6, 8);
+                    const hh = t.slice(8, 10);
+                    const mm = t.slice(10, 12);
+                    const ss = t.slice(12, 14);
+                    return `${y}-${mo}-${d} ${hh}:${mm}:${ss}`;
+                },
+                assetTitle(a) {
+                    // 表格主展示名称（可被搜索高亮）
+                    return `${a.node}_${a.port}_${a.ts}`;
+                },
+                assetBackupTime(a) {
+                    return this.formatTs14(a.ts);
+                },
+                assetLastModified(a) {
+                    // 优先用 tar 的日期；没有就用 log
+                    const d = (a.tar && a.tar.date) ? a.tar.date : (a.log && a.log.date) ? a.log.date : '';
+                    return d || '-';
+                },
+                assetSize(a) {
+                    return (a.tar && a.tar.size) ? a.tar.size : '-';
+                },
+                assetVerifyLabel(a) {
+                    const st = (a.verify && a.verify.status) ? a.verify.status : 'never';
+                    const map = { never: '-', running: '进行中', success: '成功', failed: '失败' };
+                    return map[st] || String(st);
+                },
+                assetRestoreLabel(a) {
+                    const st = (a.restore && a.restore.status) ? a.restore.status : 'never';
+                    const map = { never: '-', running: '进行中', success: '成功', failed: '失败' };
+                    return map[st] || String(st);
+                },
+                assetStatusMeta(record) {
+                    if (!record || typeof record !== "object") {
+                        return { label: "-", tone: "text-slate-400", time: "-" };
+                    }
+                    let raw = record.status;
+                    if (raw === undefined || raw === null) {
+                        if (record.success === true) raw = "success";
+                        if (record.success === false) raw = "failed";
+                    }
+                    const st = String(raw || "").toLowerCase();
+                    const map = {
+                        success: "成功",
+                        ok: "成功",
+                        completed: "成功",
+                        done: "成功",
+                        failed: "失败",
+                        error: "失败",
+                        running: "进行中",
+                        queued: "排队",
+                        pending: "排队"
+                    };
+                    const label = map[st] || (raw ? String(raw) : "-");
+                    let tone = "text-slate-400";
+                    if (label === "成功") tone = "text-emerald-600";
+                    if (label === "失败") tone = "text-red-600";
+                    if (label === "进行中" || label === "排队") tone = "text-amber-600";
+                    const time = record.time || record.end_time || record.start_time || "-";
+                    return { label, tone, time };
+                },
+                assetBackupId(asset) {
+                    if (asset && asset.backup_id) return asset.backup_id;
+                    const raw = asset && asset.path ? String(asset.path) : "";
+                    const clean = raw.replace(/\/+$/, "");
+                    if (!clean) return "";
+                    const segs = clean.split("/").filter(Boolean);
+                    return segs.length ? segs[segs.length - 1] : "";
+                },
+                assetBackupSize(asset, backupRecord) {
+                    if (asset && asset.tar && asset.tar.size) return asset.tar.size;
+                    const size = Number(backupRecord && backupRecord.size);
+                    if (Number.isFinite(size) && size > 0) return this.formatBytes(size);
+                    return "-";
+                },
+                assetToMenuFile(a) {
+                    // 给右键/…菜单用：沿用原来的 file 逻辑，但挂上 _asset
+                    const base = a && a.tar ? a.tar : (a && a.log ? a.log : { name: a.id });
+                    return { ...(base || {}), is_dir: false, _asset: a };
+                },
+
                 isRelevantEntry(entry) {
                     if (!entry || !entry.name) return false;
-                    if (entry.is_dir) return false;
+                    if (entry.is_dir) return true;
                     return this.isArchiveOrLog(entry.name);
                 },
                 maskDailyLine(line) {
@@ -873,15 +1142,91 @@
                     const re = new RegExp(`(${kws.join('|')})`, "gi");
                     return text.replace(re, '<span class="highlight">$1</span>');
                 },
-                async init() {
+                async loadConfig() {
                     try {
-                        const res = await fetch(`${API_BASE}/api/data`);
+                        const res = await fetch(`${API_BASE}/api/config`);
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
                         const d = await res.json();
                         this.ensureDashboard(d);
                         d.groups = Array.isArray(d.groups) ? d.groups : [];
                         d.groups.forEach(g => { g._editing = false; g._collapsed = false; if(g.nodes) g.nodes.forEach(n => n._editing = false); });
                         this.data = d;
-                    } catch (e) { this.notify("加载失败", "err"); }
+                    } catch (e) {
+                        this.notify("加载配置失败", "err");
+                    }
+                },
+                async loadBackups() {
+                    if (this.backupSummariesLoading) return;
+                    this.backupSummariesLoading = true;
+                    this.backupSummariesError = "";
+                    try {
+                        const res = await fetch(`${API_BASE}/api/backups?limit=500`);
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        const payload = await res.json();
+                        this.backupSummaries = Array.isArray(payload.items) ? payload.items : [];
+                        this.backupsUpdatedAt = new Date().toLocaleString();
+                    } catch (e) {
+                        this.backupSummariesError = e.message || String(e);
+                    } finally {
+                        this.backupSummariesLoading = false;
+                    }
+                },
+                async init() {
+                    await this.loadConfig();
+                    await this.loadBackups();
+                    await this.loadDashboardAssets();
+                },
+                async loadDashboardAssets() {
+                    if (this.dashboardAssetsLoading) return;
+                    this.dashboardAssetsLoading = true;
+                    this.dashboardAssetsError = "";
+                    const groups = Array.isArray(this.data.groups) ? this.data.groups : [];
+                    const sources = [];
+                    groups.forEach(group => {
+                        const nodes = Array.isArray(group.nodes) ? group.nodes : [];
+                        nodes.forEach(node => {
+                            if (!node || !node.url) return;
+                            sources.push({
+                                group: group.name || "",
+                                node: node.name || node.url,
+                                url: node.url
+                            });
+                        });
+                    });
+                    if (sources.length === 0) {
+                        this.dashboardAssets = [];
+                        this.dashboardAssetsUpdatedAt = "";
+                        this.dashboardAssetsLoading = false;
+                        return;
+                    }
+                    const results = [];
+                    const errors = [];
+                    await Promise.all(sources.map(async (source) => {
+                        try {
+                            const res = await fetch(`${API_BASE}/api/assets?url=${encodeURIComponent(source.url)}&path=/`);
+                            if (!res.ok) {
+                                errors.push(`${source.node}: ${res.status}`);
+                                return;
+                            }
+                            const payload = await res.json();
+                            results.push({
+                                group: source.group,
+                                node: source.node,
+                                url: source.url,
+                                assets: Array.isArray(payload.assets) ? payload.assets : []
+                            });
+                        } catch (e) {
+                            errors.push(`${source.node}: ${e.message || e}`);
+                        }
+                    }));
+                    this.dashboardAssets = results;
+                    if (errors.length) {
+                        const head = errors.slice(0, 3).join("；");
+                        const more = errors.length > 3 ? ` 等${errors.length}个` : "";
+                        this.dashboardAssetsError = `部分节点加载失败：${head}${more}`;
+                    }
+                    this.dashboardAssetsUpdatedAt = new Date().toLocaleString();
+                    this.dashboardAssetsLoading = false;
                 },
                 async saveToBackend() {
                     const cleanData = JSON.parse(JSON.stringify(this.data));
@@ -894,13 +1239,11 @@
                 closeConfig() { this.config.show = false; },
                 async saveConfig() {
                     await this.saveToBackend();
-                    await this.init();
-                    const status = (this.data.dashboard && this.data.dashboard.backup_status_status) ? this.data.dashboard.backup_status_status : {};
-                    if (status.status === "error") {
-                        this.notify(status.message || "数据源不可用", "err");
-                        return;
-                    }
+                    await this.loadConfig();
+                    await this.loadBackups();
+                    await this.loadDashboardAssets();
                     this.closeConfig();
+                    this.notify("配置已保存");
                 },
                 addConfigGroup() {
                     this.data.groups.push({ name: "新建分组", nodes: [], _editing: false, _collapsed: false });
@@ -910,29 +1253,14 @@
                     if (!group.nodes) group.nodes = [];
                     group.nodes.push({ name: "", url: "", env: "", owner: "", status: "offline", _editing: false });
                 },
-                addBackupSource() {
-                    this.ensureDashboard();
-                    if (!Array.isArray(this.data.dashboard.backup_status_sources)) {
-                        this.data.dashboard.backup_status_sources = [];
-                    }
-                    this.data.dashboard.backup_status_sources.push({
-                        url: "",
-                        file: "",
-                        env: "",
-                        max_items: 200,
-                        timeout: 6
-                    });
-                },
-                removeBackupSource(idx) {
-                    if (!Array.isArray(this.data.dashboard.backup_status_sources)) return;
-                    this.data.dashboard.backup_status_sources.splice(idx, 1);
-                },
                 goHome() {
                     this.currentNode = null;
                     this.currentPath = '';
                     this.files = [];
                     this.search = '';
-                    this.selectedFileNames = [];
+                    this.selectedAssetIds = [];
+                    this.loadBackups();
+                    this.loadDashboardAssets();
                 },
                 markRestoreDrill(status) {
                     this.ensureDashboard();
@@ -971,7 +1299,7 @@
                 async loadFiles() {
                     if (!this.currentNode) return;
                     this.isLoading = true;
-                    this.selectedFileNames = [];
+                    this.selectedAssetIds = [];
                     try {
                         let p = this.currentPath.startsWith('/') ? this.currentPath : '/' + this.currentPath;
                         const res = await fetch(`${API_BASE}/api/list?url=${encodeURIComponent(this.currentNode.url)}&path=${encodeURIComponent(p)}`);
@@ -990,9 +1318,18 @@
                 },
                 
                 async batchDownload() {
-                    const toDownload = this.files.filter(f => this.selectedFileNames.includes(f.name) && !f.is_dir);
-                    if (toDownload.length === 0) return this.notify("没有可选文件", "err");
-                    this.startZipTask(toDownload.map(f => this.formatPath(f.name)));
+                    const picked = new Set(this.selectedAssetIds);
+                    const assets = this.filteredAssets.filter(a => picked.has(a.id));
+                    if (assets.length === 0) return this.notify("没有可选备份", "err");
+
+                    const urls = [];
+                    for (const a of assets) {
+                        if (a.tar && a.tar.name) urls.push(this.formatPath(a.tar.name));
+                        // 你希望“打包包含 log”，就把 log 一起带上
+                        if (a.log && a.log.name) urls.push(this.formatPath(a.log.name));
+                    }
+                    if (urls.length === 0) return this.notify("没有可打包的文件", "err");
+                    this.startZipTask(urls);
                 },
 
                 // 新增：通用的启动压缩任务逻辑
@@ -1013,7 +1350,7 @@
                             if (sData.status === 'completed') {
                                 clearInterval(poll);
                                 window.location.href = `${API_BASE}/downloads/${sData.file}`;
-                                this.selectedFileNames = [];
+                                this.selectedAssetIds = [];
                                 this.notify("打包完成");
                             } else if (sData.status === 'failed') { clearInterval(poll); this.dlTask.show = false; this.notify("打包失败", "err"); }
                         }, 2000);
@@ -1022,12 +1359,38 @@
 
                 // 新增：处理菜单动作
                 handleAction(type) {
-                    const file = this.menu.file;
+                    const item = this.menu.file;
                     this.closeContextMenu();
-                    if (type === 'view') this.viewFile(file.name);
-                    else if (type === 'download') this.downloadFile(file.name);
-                    else if (type === 'copy') this.copyText(this.formatPath(file.name));
-                    else if (type === 'zip') this.startZipTask([this.formatPath(file.name)]);
+                    if (!item) return;
+
+                    // 资产行：menu.file 其实是“tar 文件的伪对象”，里面挂了 _asset
+                    const asset = item._asset || null;
+
+                    if (type === 'view') {
+                        if (asset && asset.log && asset.log.name) return this.viewFile(asset.log.name);
+                        return this.viewFile(item.name);
+                    } else if (type === 'download') {
+                        if (asset && asset.tar && asset.tar.name) return this.downloadFile(asset.tar.name);
+                        return this.downloadFile(item.name);
+                    } else if (type === 'copy') {
+                        if (asset && asset.tar && asset.tar.name) return this.copyText(this.formatPath(asset.tar.name));
+                        return this.copyText(this.formatPath(item.name));
+                    } else if (type === 'zip') {
+                        if (item.is_dir) return this.startZipTask([this.formatPath(item.name)]);
+                        if (asset) {
+                            const urls = [];
+                            if (asset.tar && asset.tar.name) urls.push(this.formatPath(asset.tar.name));
+                            if (asset.log && asset.log.name) urls.push(this.formatPath(asset.log.name));
+                            return this.startZipTask(urls);
+                        }
+                        return this.startZipTask([this.formatPath(item.name)]);
+                    } else if (type === 'verify') {
+                        if (asset && asset.tar) return this.startVerify({ name: asset.tar.name });
+                        return this.startVerify(item);
+                    } else if (type === 'restore') {
+                        if (asset && asset.tar) return this.startRestore({ name: asset.tar.name });
+                        return this.startRestore(item);
+                    }
                 },
 
                 // 新增：点击操作按钮触发菜单
@@ -1038,7 +1401,10 @@
 
                 showContextMenu(e, file) { this.menu = { show: true, x: e.clientX, y: e.clientY, file }; },
                 closeContextMenu() { this.menu.show = false; },
-                toggleAllSelection() { this.selectedFileNames = this.allSelected ? [] : this.filteredFiles.map(f => f.name); },
+                toggleAllSelection() {
+                    const assets = this.filteredAssets;
+                    this.selectedAssetIds = this.allAssetsSelected ? [] : assets.map(a => a.id);
+                },
                 toggleSort(key) { this.sort.order = (this.sort.key === key && this.sort.order === 'asc') ? 'desc' : 'asc'; this.sort.key = key; },
                 async viewFile(name) {
                     this.preview = { filename: name, content: "正在拉取...", show: true };
@@ -1047,7 +1413,58 @@
                         this.preview.content = await res.text();
                     } catch (e) { this.preview.content = "读取失败"; }
                 },
+                async viewFileUrl(url, name) {
+                    if (!url) return;
+                    this.preview = { filename: name || url, content: "正在拉取...", show: true };
+                    try {
+                        const res = await fetch(`${API_BASE}/api/view?file_url=${encodeURIComponent(url)}`);
+                        this.preview.content = await res.text();
+                    } catch (e) { this.preview.content = "读取失败"; }
+                },
                 downloadFile(name) { window.location.href = `${API_BASE}/api/proxy_download?file_url=${encodeURIComponent(this.formatPath(name))}`; },
+                getCurrentBackupId(filename = '') {
+                    const segs = String(this.currentPath || '').split('/').filter(Boolean);
+                    if (segs.length) return segs[segs.length - 1];
+                    if (filename) {
+                        const info = this.parseAssetFromFilename(filename);
+                        if (info && info.id) return info.id;
+                    }
+                    return '';
+                },
+                async startVerify(file) {
+                    const backupId = this.getCurrentBackupId(file.name);
+                    if (!backupId) return this.notify("无法识别备份目录，请进入备份目录后再操作", "err");
+                    if (!confirm(`确认对 ${file.name} 发起校验任务？`)) return;
+                    try {
+                        const res = await fetch(`${API_BASE}/api/tasks/verify`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ backup_id: backupId, message: `ui verify ${file.name}` })
+                        });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || '提交失败');
+                        this.notify(`校验任务已提交: ${data.task_id || ''}`);
+                    } catch (e) {
+                        this.notify(`校验提交失败: ${e.message || e}`, "err");
+                    }
+                },
+                async startRestore(file) {
+                    const backupId = this.getCurrentBackupId(file.name);
+                    if (!backupId) return this.notify("无法识别备份目录，请进入备份目录后再操作", "err");
+                    if (!confirm(`确认对 ${file.name} 发起还原任务？`)) return;
+                    try {
+                        const res = await fetch(`${API_BASE}/api/tasks/restore`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ backup_id: backupId, mode: 'test', message: `ui restore ${file.name}` })
+                        });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || '提交失败');
+                        this.notify(`还原任务已提交: ${data.task_id || ''}`);
+                    } catch (e) {
+                        this.notify(`还原提交失败: ${e.message || e}`, "err");
+                    }
+                },
                 async copyText(text) { try { await navigator.clipboard.writeText(text); this.notify("已复制"); } catch (e) {} },
                 copyCurrentPath() { this.copyText(this.currentNode.url + this.currentPath.replace(/^\//, '')); }
             },

@@ -1,0 +1,624 @@
+openapi: 3.0.3
+info:
+  title: Backup Hub Backend API
+  description: >
+    Backup Hub 是一个备份展示与运维调度 API。
+    后端不执行校验/还原，仅创建任务并聚合 MySQL 事件表状态。
+  version: 1.0.0
+
+servers:
+  - url: http://localhost:8002
+    description: Local backend
+
+tags:
+  - name: Data
+    description: 页面配置
+  - name: Health
+    description: 健康检查
+  - name: Backups
+    description: 备份汇总与详情
+  - name: Events
+    description: 事件查询
+  - name: Browse
+    description: 备份目录浏览
+  - name: Assets
+    description: 业务资产聚合
+  - name: Download
+    description: 下载与打包
+  - name: Tasks
+    description: 校验/还原任务
+
+paths:
+
+  /api/config:
+    get:
+      tags: [Data]
+      summary: 获取配置（已实现）
+      responses:
+        "200":
+          description: Config payload
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /api/save:
+    post:
+      tags: [Data]
+      summary: 保存配置（已实现）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Config payload
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /api/db_status:
+    get:
+      tags: [Health]
+      summary: 数据库连通性检测（已实现）
+      responses:
+        "200":
+          description: DB status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+                  db:
+                    type: object
+                    properties:
+                      host:
+                        type: string
+                      port:
+                        type: integer
+                      name:
+                        type: string
+                      user:
+                        type: string
+
+  /api/backups:
+    get:
+      tags: [Backups]
+      summary: 查询备份汇总（已实现）
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Backup summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BackupSummary"
+
+  /api/backups/{backup_id}:
+    get:
+      tags: [Backups]
+      summary: 查询单个备份（已实现）
+      parameters:
+        - name: backup_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Backup summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackupSummary"
+
+  /api/backups/{backup_id}/files:
+    get:
+      tags: [Backups]
+      summary: 查询备份文件列表（已实现）
+      parameters:
+        - name: backup_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: include_deleted
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Backup files
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BackupFileRow"
+
+  /api/backups/{backup_id}/events:
+    get:
+      tags: [Events]
+      summary: 查询备份事件（已实现）
+      parameters:
+        - name: backup_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Backup events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/EventRecord"
+
+  /api/events:
+    get:
+      tags: [Events]
+      summary: 查询事件（已实现）
+      parameters:
+        - name: backup_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: task_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: event_type
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/EventRecord"
+
+  /api/assets:
+    get:
+      tags: [Assets]
+      summary: 业务视角资产接口（已实现）
+      parameters:
+        - name: url
+          in: query
+          required: true
+          description: 备份根目录的 HTTP URL
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: false
+          description: 相对路径
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Assets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assets:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AssetRecord"
+                  path:
+                    type: string
+                  source:
+                    type: string
+
+  /api/list:
+    get:
+      tags: [Browse]
+      summary: 浏览备份目录（已实现）
+      description: >
+        这是一个纯目录索引接口，不包含任何业务语义。
+        目录层级语义由前端负责解释。
+      parameters:
+        - name: url
+          in: query
+          required: true
+          description: 备份根目录的 HTTP URL
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: false
+          description: 相对路径
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Directory entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DirectoryEntry"
+
+  /api/batch_zip_task:
+    post:
+      tags: [Download]
+      summary: 创建批量打包下载任务（已实现）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                urls:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: Task created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  taskId:
+                    type: string
+
+  /api/zip_status/{task_id}:
+    get:
+      tags: [Download]
+      summary: 查询打包任务状态（已实现）
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Task status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZipTaskStatus"
+
+  /api/view:
+    get:
+      tags: [Download]
+      summary: 预览文件内容（已实现）
+      parameters:
+        - name: file_url
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Text preview
+
+  /api/proxy_download:
+    get:
+      tags: [Download]
+      summary: 代理下载文件（已实现）
+      parameters:
+        - name: file_url
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Binary stream
+
+  /api/tasks/verify:
+    post:
+      tags: [Tasks]
+      summary: 创建校验任务（已实现）
+      description: >
+        创建任务记录并写入 MySQL 事件表。
+        Worker 将消费该任务并写入执行事件。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyTaskRequest"
+      responses:
+        "200":
+          description: Task created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+
+  /api/tasks/restore:
+    post:
+      tags: [Tasks]
+      summary: 创建还原任务（已实现）
+      description: >
+        创建任务记录并写入 MySQL 事件表。
+        Worker 将消费该任务并写入执行事件。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreTaskRequest"
+      responses:
+        "200":
+          description: Task created
+
+  /api/tasks/{task_id}:
+    get:
+      tags: [Tasks]
+      summary: 查询任务状态（已实现）
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Task status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskStatus"
+
+components:
+  schemas:
+
+    DirectoryEntry:
+      type: object
+      properties:
+        name:
+          type: string
+        is_dir:
+          type: boolean
+        date:
+          type: string
+        size:
+          type: string
+
+    ZipTaskStatus:
+      type: object
+      properties:
+        status:
+          type: string
+        percent:
+          type: integer
+        file:
+          type: string
+
+    VerifyTaskRequest:
+      type: object
+      required: [backup_id]
+      properties:
+        backup_id:
+          type: string
+        backup_file:
+          type: string
+        method:
+          type: string
+          example: xtrabackup-prepare
+        executor:
+          type: string
+
+    RestoreTaskRequest:
+      type: object
+      required: [backup_id, mode]
+      properties:
+        backup_id:
+          type: string
+        backup_file:
+          type: string
+        mode:
+          type: string
+          enum: [test, overwrite]
+        bind_host:
+          type: string
+        port:
+          type: integer
+        container_name:
+          type: string
+        keep_container:
+          type: boolean
+        keep_workdir:
+          type: boolean
+
+    TaskStatus:
+      type: object
+      properties:
+        task_id:
+          type: string
+        status:
+          type: string
+        message:
+          type: string
+        start_time:
+          type: string
+        end_time:
+          type: string
+
+    BackupSummary:
+      type: object
+      properties:
+        backup_id:
+          type: string
+        latest_backup:
+          type: object
+        latest_verify:
+          type: object
+        latest_restore:
+          type: object
+        latest_file:
+          type: object
+        env:
+          type: string
+        mysql_version:
+          type: string
+
+    BackupFileRow:
+      type: object
+      properties:
+        backup_id:
+          type: string
+        file_path:
+          type: string
+        file_name:
+          type: string
+        size_bytes:
+          type: integer
+        mysql_version:
+          type: string
+        created_at:
+          type: string
+        last_seen_at:
+          type: string
+        is_deleted:
+          type: boolean
+        deleted_at:
+          type: string
+        delete_reason:
+          type: string
+        db_instance_id:
+          type: integer
+        download_url:
+          type: string
+
+    EventRecord:
+      type: object
+      properties:
+        event_time:
+          type: string
+        type:
+          type: string
+        status:
+          type: string
+        backup_id:
+          type: string
+        task_id:
+          type: string
+        db_instance_id:
+          type: integer
+        executor:
+          type: string
+        payload:
+          type: object
+
+    AssetFile:
+      type: object
+      properties:
+        name:
+          type: string
+        date:
+          type: string
+        size:
+          type: string
+        size_bytes:
+          type: integer
+        url:
+          type: string
+
+    AssetStatus:
+      type: object
+      properties:
+        status:
+          type: string
+        time:
+          type: string
+        message:
+          type: string
+        task_id:
+          type: string
+        file:
+          type: string
+        size:
+          type: integer
+
+    AssetRecord:
+      type: object
+      properties:
+        backup_id:
+          type: string
+        path:
+          type: string
+        tar:
+          $ref: "#/components/schemas/AssetFile"
+        log:
+          $ref: "#/components/schemas/AssetFile"
+        status:
+          type: object
+          properties:
+            backup:
+              $ref: "#/components/schemas/AssetStatus"
+            verify:
+              $ref: "#/components/schemas/AssetStatus"
+            restore:
+              $ref: "#/components/schemas/AssetStatus"
