@@ -147,6 +147,71 @@ def normalize_int(v):
         return None
 
 
+def db_fetch_one(sql, params=None):
+    try:
+        conn = db_store.get_connection()
+    except Exception:
+        return {}
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params or ())
+            row = cur.fetchone()
+            if not row or not cur.description:
+                return {}
+            cols = [desc[0] for desc in cur.description]
+            return dict(zip(cols, row))
+    except Exception:
+        return {}
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def resolve_access_endpoint(executor, db_instance_id=None, backup_id=""):
+    candidates = []
+    if executor:
+        candidates.append(
+            (
+                "SELECT access_host, access_port "
+                "FROM storage_node "
+                "WHERE executor=%s AND is_active=1 "
+                "ORDER BY id LIMIT 1",
+                (executor,),
+            )
+        )
+    if db_instance_id is not None and db_instance_id != "":
+        candidates.append(
+            (
+                "SELECT s.access_host, s.access_port "
+                "FROM db_instance d "
+                "JOIN storage_node s ON d.storage_node_id = s.id "
+                "WHERE d.id=%s LIMIT 1",
+                (db_instance_id,),
+            )
+        )
+    if backup_id:
+        candidates.append(
+            (
+                "SELECT s.access_host, s.access_port "
+                "FROM db_instance d "
+                "JOIN storage_node s ON d.storage_node_id = s.id "
+                "WHERE d.backup_id=%s LIMIT 1",
+                (backup_id,),
+            )
+        )
+    for sql, params in candidates:
+        row = db_fetch_one(sql, params)
+        if not row:
+            continue
+        access_host = str(row.get("access_host") or "").strip()
+        access_port = normalize_int(row.get("access_port"))
+        if access_host:
+            return access_host, access_port or 0
+    return "", 0
+
+
 def detect_mysql_version(text):
     if not text:
         return ""
@@ -661,13 +726,18 @@ def restore(
 
         connection = None
         if status == "success":
+            access_host, access_port = resolve_access_endpoint(executor, db_instance_id, backup_id)
+            mysql_host = access_host or bind_host
+            mysql_port = access_port or port
             connection = {
                 "host": bind_host,
                 "port": port,
+                "access_host": access_host,
+                "access_port": access_port,
                 "container": container_name,
                 "user": "root",
                 "password_hint": "使用原库密码",
-                "mysql_cli": f"mysql -h {bind_host} -P {port} -uroot -p",
+                "mysql_cli": f"mysql -h {mysql_host} -P {mysql_port} -uroot -p",
             }
 
         write_event(

@@ -14,8 +14,8 @@
 - 备注：`name` 需要唯一；目录分层依赖 `code`/`name`/`id`。
 
 ### storage_node（存储节点）
-- 字段：`id`、`name`、`base_url`、`executor`、`is_active`
-- 备注：统一管理 Nginx/base_url，`executor` 用于 worker 远程调用映射。
+- 字段：`id`、`name`、`base_url`、`executor`、`access_host`、`access_port`、`is_active`
+- 备注：统一管理 Nginx/base_url，`executor` 用于 worker 远程调用映射，`access_*` 用于恢复提供实际访问地址。
 
 ### db_instance（备份实例）
 - 字段：`id`、`biz_line_id`、`storage_node_id`、`name`、`env`、`mysql_version`、`backup_id`、`backup_root`、`is_active`
@@ -60,6 +60,7 @@
 - `target`: `{host, port, container}`
 - `start_time`、`end_time`、`cost_seconds`
 - `mysql_version`（用于展示）
+- `connection`：`{host, port, access_host, access_port, container, user, password_hint, mysql_cli}`（成功时写入）
 
 ### queued 任务事件（verify/restore）
 - `backup_file`（可选；为空时 worker 从 `backup_file` 表取最新）

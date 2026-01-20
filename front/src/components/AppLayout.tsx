@@ -22,7 +22,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           <SidebarHeader className="h-16 flex items-center justify-center border-b border-sidebar-border px-4 transition-all group-data-[collapsible=icon]:px-0">
              <div className="flex items-center gap-2 font-semibold text-lg text-sidebar-foreground group-data-[collapsible=icon]:hidden">
                 <ShieldCheck className="h-5 w-5 text-primary" />
-                <span className="tracking-tight">数据备份中心</span>
+                <span className="tracking-tight">数据库备份中心</span>
              </div>
              <ShieldCheck className="h-6 w-6 text-primary hidden group-data-[collapsible=icon]:block" />
           </SidebarHeader>

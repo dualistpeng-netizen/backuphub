@@ -233,6 +233,37 @@ paths:
                     items:
                       $ref: "#/components/schemas/EventRecord"
 
+  /api/backup_storage_daily:
+    get:
+      tags: [Dashboard]
+      summary: Daily backup storage aggregated from backup_file
+      parameters:
+        - name: days
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 14
+      responses:
+        "200":
+          description: Daily storage items
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        day:
+                          type: string
+                        backup_id:
+                          type: string
+                        size_bytes:
+                          type: integer
+
   /api/assets:
     get:
       tags: [Assets]
@@ -375,10 +406,9 @@ paths:
   /api/tasks/verify:
     post:
       tags: [Tasks]
-      summary: 创建校验任务（已实现）
+      summary: 创建校验任务（已废弃）
       description: >
-        创建任务记录并写入 MySQL 事件表。
-        Worker 将消费该任务并写入执行事件。
+        ??????????????????????
       requestBody:
         required: true
         content:
@@ -395,14 +425,15 @@ paths:
                 properties:
                   task_id:
                     type: string
+        "410":
+          description: Deprecated
 
   /api/tasks/restore:
     post:
       tags: [Tasks]
       summary: 创建还原任务（已实现）
       description: >
-        创建任务记录并写入 MySQL 事件表。
-        Worker 将消费该任务并写入执行事件。
+        ??????????????????????
       requestBody:
         required: true
         content:

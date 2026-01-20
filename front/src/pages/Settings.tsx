@@ -10,7 +10,14 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 
-type StorageNodeConfig = { id?: number; name?: string; base_url?: string; executor?: string };
+type StorageNodeConfig = {
+  id?: number;
+  name?: string;
+  base_url?: string;
+  executor?: string;
+  access_host?: string;
+  access_port?: number | string;
+};
 type NodeConfig = {
   name?: string;
   env?: string;
@@ -110,7 +117,14 @@ export default function Settings() {
       ...config,
       storage_nodes: [
         ...storageNodes,
-        { name: "新存储节点", base_url: "http://", executor: "", id: undefined },
+        {
+          name: "新存储节点",
+          base_url: "http://",
+          executor: "",
+          access_host: "",
+          access_port: "",
+          id: undefined,
+        },
       ],
     });
   };
@@ -184,7 +198,7 @@ export default function Settings() {
                       <Server className="h-4 w-4" />
                     </div>
                     <div className="flex-1 space-y-3">
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                         <div className="space-y-1">
                           <Label className="text-[10px] uppercase text-muted-foreground">节点名称</Label>
                           <Input value={node.name || ""} onChange={(e) => updateNode(gIdx, nIdx, "name", e.target.value)} className="h-8" />
@@ -195,6 +209,15 @@ export default function Settings() {
                             value={node.backup_id || ""}
                             onChange={(e) => updateNode(gIdx, nIdx, "backup_id", e.target.value)}
                             className="h-8 font-mono text-xs"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[10px] uppercase text-muted-foreground">环境</Label>
+                          <Input
+                            value={node.env || ""}
+                            onChange={(e) => updateNode(gIdx, nIdx, "env", e.target.value)}
+                            className="h-8"
+                            placeholder="prod/test/dev"
                           />
                         </div>
                         <div className="space-y-1">
@@ -235,12 +258,12 @@ export default function Settings() {
           <Card className="border shadow-sm">
             <CardHeader className="pb-3 bg-muted/20 border-b">
               <CardTitle className="text-base">存储节点</CardTitle>
-              <CardDescription>配置 Nginx/base_url 与 executor，实例映射在节点列表中填写。</CardDescription>
+              <CardDescription>配置 Nginx/base_url、executor 与访问地址，实例映射在节点列表中填写。</CardDescription>
             </CardHeader>
             <CardContent className="p-4 space-y-3">
               {storageNodes.map((node, idx) => (
                 <div key={idx} className="flex gap-3 items-center">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 flex-1">
+                  <div className="grid grid-cols-1 md:grid-cols-5 gap-3 flex-1">
                     <div className="space-y-1">
                       <Label className="text-[10px] uppercase text-muted-foreground">节点名称</Label>
                       <Input
@@ -264,6 +287,24 @@ export default function Settings() {
                         onChange={(e) => updateStorageNode(idx, "executor", e.target.value)}
                         className="h-8 font-mono text-xs"
                         placeholder="backup-host-1"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">访问主机</Label>
+                      <Input
+                        value={node.access_host || ""}
+                        onChange={(e) => updateStorageNode(idx, "access_host", e.target.value)}
+                        className="h-8 font-mono text-xs"
+                        placeholder="10.0.0.1"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">访问端口</Label>
+                      <Input
+                        value={node.access_port || ""}
+                        onChange={(e) => updateStorageNode(idx, "access_port", e.target.value)}
+                        className="h-8 font-mono text-xs"
+                        placeholder="3306"
                       />
                     </div>
                   </div>

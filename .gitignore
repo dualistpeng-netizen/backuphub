@@ -1,0 +1,31 @@
+# env
+*.env
+app.env
+
+# python
+__pycache__/
+*.pyc
+
+# local scripts
+start_dev.ps1
+
+# ===== env =====
+*.env
+app.env
+db.env
+
+# ===== python =====
+__pycache__/
+*.pyc
+
+# ===== frontend =====
+node_modules/
+dist/
+build/
+.vite/
+.env.local
+.env.development
+.env.production
+
+# ===== local scripts =====
+start_dev.ps1

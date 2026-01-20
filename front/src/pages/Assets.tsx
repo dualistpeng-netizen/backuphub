@@ -40,6 +40,16 @@ export default function Assets() {
 
   const currentPathStr = useMemo(() => currentPath.join("/"), [currentPath]);
   const apiPath = currentPathStr ? `/${currentPathStr}/` : "/";
+  const selectableNames = useMemo(
+    () => entries.filter((entry) => !entry.is_dir).map((entry) => entry.name),
+    [entries]
+  );
+  const selectedInView = useMemo(
+    () => selectedFiles.filter((name) => selectableNames.includes(name)),
+    [selectedFiles, selectableNames]
+  );
+  const allSelected = selectableNames.length > 0 && selectedInView.length === selectableNames.length;
+  const someSelected = selectedInView.length > 0 && selectedInView.length < selectableNames.length;
 
   const handleNavigate = (folderName: string) => {
     setCurrentPath([...currentPath, folderName]);
@@ -56,6 +66,14 @@ export default function Assets() {
       setSelectedFiles(selectedFiles.filter((f) => f !== name));
     } else {
       setSelectedFiles([...selectedFiles, name]);
+    }
+  };
+
+  const toggleSelectAll = (checked: boolean | "indeterminate") => {
+    if (checked) {
+      setSelectedFiles(selectableNames);
+    } else {
+      setSelectedFiles([]);
     }
   };
 
@@ -227,7 +245,14 @@ export default function Assets() {
           <Table>
             <TableHeader>
               <TableRow className="bg-muted/10 hover:bg-muted/10">
-                <TableHead className="w-[50px]"></TableHead>
+                <TableHead className="w-[50px]">
+                  <Checkbox
+                    checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                    onCheckedChange={toggleSelectAll}
+                    disabled={selectableNames.length === 0}
+                    aria-label="全选"
+                  />
+                </TableHead>
                 <TableHead>名称</TableHead>
                 <TableHead className="w-[150px]">大小</TableHead>
                 <TableHead className="w-[200px]">修改时间</TableHead>

@@ -12,6 +12,8 @@
 - /api/assets、/api/backups、/api/events、/api/tasks* 仅从 MySQL 查询状态。
 - 去掉不再使用的接口与旧逻辑（如 /api/data、/api/derived/daily_backup 的遗留实现）。
 - 清理 app.py 中与 JSONL/派生数据相关的无用函数与引用。
+- [前端] 首页异常备份清单“环境”列不必要（业务线已能区分大类），建议移除或仅在多环境时显示。
+- [后端/前端] 任务连接地址按 executor 映射实际 IP：storage_node 增加 access_host/access_port；restore 事件写入 connection.access_* 并更新 mysql_cli；Tasks 优先展示 access_*，bind_host 仅排障展示；补充 DB 迁移说明。
 
 问题点（按严重程度排序）：
 - [高] backup.py 对每个任务都从整个 BACKUP_ROOT 里选最新 tar，多个任务并行或先后完成时，事件可能指向错误的 backup_id/file。(`script/backup.py:96`, `script/backup.py:105`, `script/backup.py:165`)
@@ -37,10 +39,10 @@
 - 还原/校验是否需要保留原始 MySQL 认证，还是统一使用 skip-grant-tables？
 - DB 写入失败是否允许中断任务（DB_STRICT=1）？
 
-备份文件确实可能含有其他类型得压缩包，可以扩展和调整搜索逻辑
-校验不应保留mysql原始认证，还原应保留mysql原始认证
-DB 写入失败是否允许中断任务（DB_STRICT=1）？  暂时不懂？？
-其余可以按问题点逐个进行修复
+备份文件确实可能含有其他类型的压缩包，可扩展并调整搜索逻辑。
+校验不应保留 MySQL 原始认证，还原应保留 MySQL 原始认证。
+DB 写入失败是否允许中断任务（DB_STRICT=1）？待确认。
+其余可以按问题点逐个进行修复。
 
 已落实修改（2025-12-30）：
 - backup.py：限定到任务目录查找最新包（支持 .tar/.tar.gz/.tgz/.tar.bz2/.tar.xz），避免跨任务误配；失败事件补充 backup_root；子脚本执行改用当前解释器（sys.executable）。
@@ -134,44 +136,30 @@ DB 写入失败是否允许中断任务（DB_STRICT=1）？  暂时不懂？？
 - script/worker.py：仅消费 executor=本机的 queued 任务（DB 轮询 + EXECUTOR 过滤）。
 - front/src/pages/Settings.tsx：存储节点配置增加 executor 输入。
 
-??????2026-01-08??
-- script/worker.py????? running ??????????????????????? error_tail ?????
-- script/verify.py / script/restore.py??? message ?? stage ??????????
-- front/src/pages/Tasks.tsx????????? backup_file ? error_tail/output_tail?
+待确认事项（2026-01-08）：
+- script/worker.py：运行事件写入策略与 error_tail 输出是否需要统一。
+- script/verify.py / script/restore.py：message 字段与 stage/进度上报口径是否需要统一。
+- front/src/pages/Tasks.tsx：是否展示 backup_file 与 error_tail/output_tail。
 
-??????2026-01-08??
-- script/backup.py?????????? BACKUP_ROOT/<backup_id>??? db_instance.backup_root ??????????? /data/db-backup/<backup_id> ???
+待确认事项（2026-01-08）：
+- script/backup.py：备份目录构建规则（BACKUP_ROOT/<backup_id> vs db_instance.backup_root）。
 
-??????2026-01-08??
-- script/backup.py??? webhook ???????? requests ??????????????
+待确认事项（2026-01-08）：
+- script/backup.py：是否移除 webhook 通知及 requests 依赖。
 
-??????2026-01-08??
-- script/restore.py / script/verify.py??? MySQL ?? merged-my.cnf ?? datadir ??????? --datadir=/var/lib/mysql?????????????????
+待确认事项（2026-01-08）：
+- script/restore.py / script/verify.py：merged-my.cnf 与 datadir/--datadir 的一致性。
 
-??????2026-01-09??
-- script/restore.py / script/verify.py??? merged-my.cnf ???????innodb_directories/innodb_undo_directory/innodb_tmpdir ????? MySQL 8.0 ?? #innodb_redo/#innodb_temp ???
+待确认事项（2026-01-09）：
+- script/restore.py / script/verify.py：merged-my.cnf 去除 innodb_directories/innodb_undo_directory/innodb_tmpdir；MySQL 8.0 创建 #innodb_redo/#innodb_temp。
 
-??????2026-01-09??
-- front/src/pages/Tasks.tsx????????????/???????????????????
+待确认事项（2026-01-09）：
+- front/src/pages/Tasks.tsx：任务详情与错误信息的展示方案。
 
-??????????2026-01-09??
-- script/restore.py / script/verify.py??????????TASK_LOG_DIR?????? running ???? stage/log_tail?
-- script/verify.py??????? 1 ?????????????????
-- script/verify.py???????? workdir?????? docker logs?
-- script/restore.py?????? docker logs??????????????????????
-- front/src/pages/Tasks.tsx?????? log_tail???/??????????
-
-??????2026-01-09??
-- script/restore.py / script/verify.py????? TASK_LOG_DIR????? running ???? stage/log_tail?????? docker_log_tail?final ???? log_file/log_tail?
-- script/verify.py??????? 1 ??????????????????? workdir?
-- script/restore.py??????????????????????
-- front/src/pages/Tasks.tsx?????? log_tail???/????????????????????
-
-??????????2026-01-09??
-- front/src/pages/Backups.tsx????????????
-- front/src/pages/Backups.tsx??????????????
-- front/src/pages/Backups.tsx??????????/????
-- front/src/pages/Backups.tsx??????????????ID??????
+已落实修改（2026-01-09）：
+- script/restore.py / script/verify.py：运行日志写入 TASK_LOG_DIR，并周期上报 stage/log_tail/workdir/container。
+- script/restore.py：失败时追加 docker logs 供排查。
+- front/src/pages/Tasks.tsx：展示 log_tail 与任务详情（可展开查看）。
 
 已落实修改（2026-01-09）：
 - front/src/pages/Backups.tsx：移除导出报表；搜索改为本地过滤；筛选仅保留环境/状态；按业务线分组展示实例列表，备份ID作为副标题。
@@ -202,3 +190,74 @@ DB 写入失败是否允许中断任务（DB_STRICT=1）？  暂时不懂？？
 
 已落实修改（待执行，2026-01-09）：
 - front/src/pages/Home.tsx：仪表盘“活跃告警”文案改为“近14天失败告警”。
+
+已落实修改（2026-01-09）：
+- app.py：/api/events 支持 start_time/end_time 时间过滤。
+- front/src/pages/Tasks.tsx：任务监控默认仅显示最近30天；新增时间范围选择（30/90/180天）；请求携带 start_time/end_time。
+
+已落实修改（待执行，2026-01-09）：
+- front/src/pages/Home.tsx：移除页脚“保留周期：90 天”展示。
+
+已落实修改（待执行，2026-01-09）：
+- front/src/components/AppLayout.tsx：侧边栏标题改为“数据库备份中心”。
+- front/index.html：页面 title 改为“数据库备份中心”。
+
+已回退修改（2026-01-12）：
+- front/src/pages/Home.tsx：回退领导视角增强（异常业务线/实例统计与 TOP5 卡片）。
+
+已落实修改（2026-01-12）：
+- app.py：引入 verify_mark 事件与 /api/backups/{backup_id}/verify 接口；/api/tasks/verify 返回 410，避免 UI 触发校验任务。
+- front/src/pages/Backups.tsx：校验改为状态标记/取消，创建还原后跳转任务监控并定位 task_id。
+- front/src/pages/Tasks.tsx：支持 task_id 定位高亮/自动展开；任务列表仅显示还原任务。
+- openapi.yaml：标注 /api/tasks/verify 已废弃并新增校验状态接口说明。
+
+已落实修改（2026-01-12）：
+- front/src/pages/Backups.tsx：移除校验操作入口，仅展示校验状态（来自 verify 事件）。
+- app.py：校验状态从 verify 事件流读取（由定时校验脚本写入）。
+已落实修改（2026-01-12）：
+- front/src/pages/Backups.tsx：校验状态移动到“状态”列后，新增独立“校验”列展示。
+- app.py/openapi.yaml：删除 /api/backups/{backup_id}/verify 手动校验标记接口。
+已落实修改（2026-01-12）：
+- app.py：新增 /api/backup_storage_daily 从 backup_file 聚合每日备份存储量（同天取 backup_id 最新一条）。
+- front/src/pages/Home.tsx：“新增备份存储量”改用后端聚合数据，与总存储来源保持一致。
+- script/REVIEW_NOTES.md：修复问号占位行。
+已落实修改（2026-01-12）：
+- front/src/pages/Home.tsx：将“新增备份存储量”替换为“库体积趋势（Top5）”，按 /api/backup_storage_daily 展示每库日趋势。
+- front/src/pages/Home.tsx：新增“库体积概览”表（最新大小/今日增量/连续缺失天数/异常标记），连续两天无数据判定异常。
+已落实修改（2026-01-14）：
+- front/src/pages/Home.tsx：指标调整为覆盖率/异常数/近14天失败率。
+- front/src/pages/Home.tsx：新增业务线×环境覆盖矩阵（≤24h/≤48h/>48h）。
+- front/src/pages/Home.tsx：新增异常备份清单（连续缺失≥2天）。
+- front/src/pages/Home.tsx：移除趋势图与业务单元卡片，聚焦风险概览。
+
+已落实修改（2026-01-14）：
+- front/src/pages/Home.tsx：新增覆盖分布堆叠柱图（按环境汇总正常/预警/异常）。
+- front/src/pages/Home.tsx：新增异常备份趋势折线（近14天）。
+- front/src/pages/Home.tsx：覆盖矩阵改为热力图样式（业务线×环境着色）。
+
+已落实修改（2026-01-14）：
+- front/src/pages/Home.tsx：异常清单列拆分为业务线/实例名称/实例ID（backup_id）。
+
+已落实修改（2026-01-14）：
+- front/src/pages/Home.tsx：业务线×环境热力图调整为业务线健康度汇总（业务线/总数/正常/>24h/>48h/健康度）。
+
+已落实修改（2026-01-14）：
+- front/src/pages/Settings.tsx：节点映射新增环境（env）输入，用于写回 db_instance.env。
+
+已落实修改（2026-01-14）：
+- front/src/pages/Home.tsx：业务线健康度表增加对应底色，弱化单调感。
+
+已落实修改（2026-01-14）：
+- front/src/pages/Home.tsx：业务线健康度表的底色统一跟随健康度，并改为椭圆标签样式。
+
+已落实修改（2026-01-14）：
+- front/src/pages/Home.tsx：仪表盘顶部卡片样式对齐参考图（圆形图标、右侧标签与说明）。
+- front/src/pages/Home.tsx：覆盖分布/异常趋势图颜色与表现优化（绿/橙/红配色、折线节点）。
+- front/src/pages/Home.tsx：业务线健康度表改为圆角计数标签 + 进度条展示。
+- front/src/pages/Home.tsx：异常清单增加环境胶囊与缺失天数红色标签样式。
+
+待落实修改（2026-01-16）：
+ [前端] 首页异常备份清单“环境”列不必要（业务线已能区分大类），建议移除或仅在多环境时显示。
+
+已落实修改（2026-01-16）：
+- [后端/前端] 任务连接地址按 executor 映射实际 IP：storage_node 增加 access_host/access_port；restore 事件写入 connection.access_* 并更新 mysql_cli；Tasks 优先展示 access_*，bind_host 仅排障展示；补充 DB 迁移说明。

@@ -9,12 +9,19 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { getStatusColor } from "@/lib/mock-data";
 import { toast } from "sonner";
+import { useLocation } from "wouter";
 
 type TaskStatus = "running" | "completed" | "failed" | "queued" | "canceled" | "timeout" | "canceling";
 
+const RANGE_OPTIONS = [
+  { value: "30", label: "最近30天", days: 30 },
+  { value: "90", label: "最近90天", days: 90 },
+  { value: "180", label: "最近180天", days: 180 },
+];
+
 type TaskItem = {
   id: string;
-  type: "verify" | "restore";
+  type: "restore";
   status: TaskStatus;
   progress: number;
   message: string;
@@ -57,6 +64,8 @@ type EventRecord = {
 type ConnectionInfo = {
   host?: string;
   port?: number | string;
+  access_host?: string;
+  access_port?: number | string;
   container?: string;
   user?: string;
   password_hint?: string;
@@ -130,13 +139,39 @@ function trimValue(value: string, max = 240) {
   return `${value.slice(0, max)}...`;
 }
 
+function formatDateTime(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function subtractDays(date: Date, days: number) {
+  const next = new Date(date);
+  next.setDate(date.getDate() - days);
+  return next;
+}
+
 function formatConnectionInfo(connection?: ConnectionInfo) {
   if (!connection) return "";
   const lines: string[] = [];
-  const host = String(connection.host || "").trim();
-  const port = String(connection.port || "").trim();
-  if (host || port) {
-    lines.push(`连接地址: ${host}${port ? `:${port}` : ""}`);
+  const normalizePort = (value?: number | string) => {
+    const text = String(value ?? "").trim();
+    return !text || text === "0" ? "" : text;
+  };
+  const accessHost = String(connection.access_host || "").trim();
+  const accessPort = normalizePort(connection.access_port);
+  const bindHost = String(connection.host || "").trim();
+  const bindPort = normalizePort(connection.port);
+  const hasAccess = Boolean(accessHost);
+  const hasBind = Boolean(bindHost || bindPort);
+  if (hasAccess) {
+    lines.push(`连接地址: ${accessHost}${accessPort ? `:${accessPort}` : ""}`);
+  } else if (hasBind) {
+    lines.push(`连接地址: ${bindHost}${bindPort ? `:${bindPort}` : ""}`);
+  }
+  if (hasAccess && hasBind && (accessHost !== bindHost || accessPort !== bindPort)) {
+    lines.push(`绑定地址: ${bindHost}${bindPort ? `:${bindPort}` : ""}`);
   }
   if (connection.container) {
     lines.push(`容器: ${connection.container}`);
@@ -184,16 +219,13 @@ export default function Tasks() {
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [statusTab, setStatusTab] = useState("all");
-  const [typeFilter, setTypeFilter] = useState("all");
-
-  const typeFilteredTasks = useMemo(() => {
-    if (typeFilter === "all") return tasks;
-    return tasks.filter((task) => task.type === typeFilter);
-  }, [tasks, typeFilter]);
+  const [rangeDays, setRangeDays] = useState("30");
+  const [location] = useLocation();
+  const [focusTaskId, setFocusTaskId] = useState("");
 
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = {
-      all: typeFilteredTasks.length,
+      all: tasks.length,
       queued: 0,
       running: 0,
       failed: 0,
@@ -202,24 +234,53 @@ export default function Tasks() {
       timeout: 0,
       canceling: 0,
     };
-    typeFilteredTasks.forEach((task) => {
+    tasks.forEach((task) => {
       counts[task.status] = (counts[task.status] || 0) + 1;
     });
     counts.running += counts.canceling || 0;
     return counts;
-  }, [typeFilteredTasks]);
+  }, [tasks]);
 
   const visibleTasks = useMemo(() => {
-    if (statusTab === "all") return typeFilteredTasks;
+    if (statusTab === "all") return tasks;
     if (statusTab === "running") {
-      return typeFilteredTasks.filter((task) => task.status === "running" || task.status === "canceling");
+      return tasks.filter((task) => task.status === "running" || task.status === "canceling");
     }
-    return typeFilteredTasks.filter((task) => task.status === statusTab);
-  }, [typeFilteredTasks, statusTab]);
+    return tasks.filter((task) => task.status === statusTab);
+  }, [tasks, statusTab]);
+
+  useEffect(() => {
+    const query = location.split("?")[1] || "";
+    const params = new URLSearchParams(query);
+    const taskId = params.get("task_id") || "";
+    setFocusTaskId(taskId);
+    if (taskId) {
+      setExpanded((prev) => ({ ...prev, [taskId]: true }));
+    }
+  }, [location]);
+
+  useEffect(() => {
+    if (!focusTaskId) return;
+    const target = document.getElementById(`task-${focusTaskId}`);
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [focusTaskId, tasks]);
 
   const loadTasks = async () => {
     try {
-      const res = await api.get("/api/events", { params: { event_type: "verify,restore", limit: 200 } });
+      const days = Number(rangeDays);
+      const now = new Date();
+      const startTime = Number.isFinite(days) && days > 0 ? formatDateTime(subtractDays(now, days)) : "";
+      const endTime = formatDateTime(now);
+      const res = await api.get("/api/events", {
+        params: {
+          event_type: "restore",
+          limit: 500,
+          start_time: startTime,
+          end_time: endTime,
+        },
+      });
       const events = (res.data?.items || []) as EventRecord[];
       const map = new Map<string, TaskItem>();
       const runningMap = new Map<string, TaskItem>();
@@ -234,7 +295,7 @@ export default function Tasks() {
         const executor = String(event.executor || "").trim();
         const item: TaskItem = {
           id: event.task_id,
-          type: event.type === "restore" ? "restore" : "verify",
+          type: "restore",
           status,
           progress: progressValue ?? progressFromStatus(status),
           message: info.message,
@@ -288,7 +349,7 @@ export default function Tasks() {
     loadTasks();
     const timer = setInterval(loadTasks, 5000);
     return () => clearInterval(timer);
-  }, []);
+  }, [rangeDays]);
 
   const handleCancel = (task: TaskItem) => {
     const confirmed = window.confirm(`确认撤销任务 ${task.id} 吗？正在执行的任务将被停止并清理。`);
@@ -311,7 +372,7 @@ export default function Tasks() {
     <div className="space-y-6">
       <div>
         <h1 className="text-3xl font-mono font-bold text-primary tracking-tight">任务监控</h1>
-        <p className="text-muted-foreground mt-1">实时追踪后台作业执行进度，包括备份验证、恢复演练与文件打包。</p>
+        <p className="text-muted-foreground mt-1">实时追踪后台作业执行进度，重点关注恢复演练任务。</p>
       </div>
 
       <div className="flex flex-col gap-3">
@@ -341,14 +402,16 @@ export default function Tasks() {
           </TabsList>
         </Tabs>
         <div className="flex items-center gap-2">
-          <Select value={typeFilter} onValueChange={setTypeFilter}>
-            <SelectTrigger className="h-9 w-32">
-              <SelectValue placeholder="类型" />
+          <Select value={rangeDays} onValueChange={setRangeDays}>
+            <SelectTrigger className="h-9 w-36">
+              <SelectValue placeholder="时间范围" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">全部类型</SelectItem>
-              <SelectItem value="verify">校验任务</SelectItem>
-              <SelectItem value="restore">恢复演练</SelectItem>
+              {RANGE_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -356,7 +419,13 @@ export default function Tasks() {
 
       <div className="grid gap-4">
         {visibleTasks.map((task) => (
-          <Card key={task.id} className="border-border bg-card overflow-hidden">
+          <Card
+            key={task.id}
+            id={`task-${task.id}`}
+            className={`border-border bg-card overflow-hidden ${
+              task.id === focusTaskId ? "ring-2 ring-primary/60" : ""
+            }`}
+          >
             <div className="p-6">
               <div className="flex justify-between items-start mb-4">
                 <div className="flex items-center gap-3">
@@ -387,7 +456,7 @@ export default function Tasks() {
                   </div>
                   <div>
                     <h3 className="font-medium text-lg flex items-center gap-2">
-                      <span className="capitalize">{task.type === "restore" ? "恢复演练" : "校验任务"}</span>
+                      <span className="capitalize">恢复演练</span>
                       <span className="font-mono text-xs text-muted-foreground">#{String(task.id).toUpperCase()}</span>
                     </h3>
                     <p className="text-muted-foreground text-sm">{task.message || "-"}</p>

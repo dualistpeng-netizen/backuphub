@@ -5,11 +5,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Download, Search, Database, FileArchive, ShieldCheck, RotateCcw } from "lucide-react";
+import { Download, Search, Database, FileArchive, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { getStatusColor } from "@/lib/mock-data";
+import { useLocation } from "wouter";
 
 type BackupSummary = {
   backup_id: string;
@@ -20,6 +21,19 @@ type BackupSummary = {
     event_time?: string;
     file?: string;
     size?: number;
+  };
+  latest_verify?: {
+    status?: string;
+    event_time?: string;
+    message?: string;
+  };
+  latest_restore?: {
+    status?: string;
+    event_time?: string;
+    task_id?: string;
+    message?: string;
+    progress?: number;
+    stage?: string;
   };
   latest_file?: {
     file_name?: string;
@@ -36,6 +50,10 @@ type BackupRow = {
   type: "backup";
   time: string;
   status: "success" | "failed" | "running" | "warning";
+  verify_status: "verified" | "failed" | "running" | "unknown";
+  restore_status?: "success" | "failed" | "running" | "warning";
+  restore_progress?: number;
+  restore_task_id?: string;
   size?: string;
   file?: string;
   download_url?: string;
@@ -69,6 +87,39 @@ function normalizeStatus(value?: string): BackupRow["status"] {
   return "warning";
 }
 
+function normalizeVerifyStatus(value?: string): BackupRow["verify_status"] {
+  const status = String(value || "").toLowerCase();
+  if (!status) return "unknown";
+  if (["success", "verified", "ok"].includes(status)) return "verified";
+  if (["failed", "error"].includes(status)) return "failed";
+  if (["running", "queued", "pending"].includes(status)) return "running";
+  return "unknown";
+}
+
+function statusLabel(status: BackupRow["status"]) {
+  if (status === "success") return "成功";
+  if (status === "failed") return "失败";
+  if (status === "running") return "进行中";
+  if (status === "warning") return "排队";
+  return "未知";
+}
+
+function verifyLabel(status: BackupRow["verify_status"]) {
+  if (status === "verified") return "已校验";
+  if (status === "failed") return "校验失败";
+  if (status === "running") return "校验中";
+  return "未校验";
+}
+
+function normalizeProgress(value?: number) {
+  if (value === null || value === undefined) return undefined;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return undefined;
+  if (num < 0) return 0;
+  if (num > 100) return 100;
+  return Math.round(num);
+}
+
 export default function Backups() {
   const [rows, setRows] = useState<BackupRow[]>([]);
   const [search, setSearch] = useState("");
@@ -76,6 +127,8 @@ export default function Backups() {
   const [envFilter, setEnvFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [groupOrder, setGroupOrder] = useState<string[]>([]);
+  const [, setLocation] = useLocation();
+  const activeRef = useRef(true);
 
   const filteredRows = useMemo(() => {
     const keyword = search.trim().toLowerCase();
@@ -122,67 +175,76 @@ export default function Backups() {
     return Array.from(values.values());
   }, [rows]);
 
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const [backupRes, configRes] = await Promise.all([
-          api.get("/api/backups", { params: { limit: 500 } }),
-          api.get("/api/config"),
-        ]);
-        if (!active) return;
-        const items = (backupRes.data?.items || []) as BackupSummary[];
-        const groups = (configRes.data?.groups || []) as ConfigGroup[];
-        const order: string[] = [];
-        const nodeMap = new Map<string, { bizLine: string; instance: string; env?: string }>();
-        groups.forEach((group) => {
-          const name = String(group?.name || "").trim();
-          if (!name) return;
-          order.push(name);
-          const nodes = Array.isArray(group?.nodes) ? group.nodes : [];
-          nodes.forEach((node) => {
-            const backupId = String(node?.backup_id || "").trim();
-            if (!backupId) return;
-            nodeMap.set(backupId, {
-              bizLine: name,
-              instance: String(node?.name || backupId),
-              env: String(node?.env || "").trim(),
-            });
+  const loadData = async () => {
+    try {
+      const [backupRes, configRes] = await Promise.all([
+        api.get("/api/backups", { params: { limit: 500 } }),
+        api.get("/api/config"),
+      ]);
+      if (!activeRef.current) return;
+      const items = (backupRes.data?.items || []) as BackupSummary[];
+      const groups = (configRes.data?.groups || []) as ConfigGroup[];
+      const order: string[] = [];
+      const nodeMap = new Map<string, { bizLine: string; instance: string; env?: string }>();
+      groups.forEach((group) => {
+        const name = String(group?.name || "").trim();
+        if (!name) return;
+        order.push(name);
+        const nodes = Array.isArray(group?.nodes) ? group.nodes : [];
+        nodes.forEach((node) => {
+          const backupId = String(node?.backup_id || "").trim();
+          if (!backupId) return;
+          nodeMap.set(backupId, {
+            bizLine: name,
+            instance: String(node?.name || backupId),
+            env: String(node?.env || "").trim(),
           });
         });
-        const mapped = items
-          .map((item) => {
-            if (!item.backup_id) return null;
-            const backup = item.latest_backup || {};
-            const file = item.latest_file || {};
-            const mapping = nodeMap.get(item.backup_id);
-            const bizLine = mapping?.bizLine || "未分配业务线";
-            const instance = mapping?.instance || item.backup_id;
-            const envValue = mapping?.env || item.env || "-";
-            return {
-              backup_id: item.backup_id,
-              biz_line: bizLine,
-              instance_name: instance,
-              env: envValue,
-              type: "backup",
-              time: backup.event_time || "-",
-              status: normalizeStatus(backup.status),
-              size: formatBytes(backup.size || file.size_bytes),
-              file: backup.file || file.file_name,
-              download_url: file.download_url,
-            } as BackupRow;
-          })
-          .filter(Boolean) as BackupRow[];
-        setRows(mapped);
-        setGroupOrder(order);
-      } catch (err) {
-        if (!active) return;
-        setError("备份数据加载失败");
-      }
-    };
-    load();
+      });
+      const mapped = items
+        .map((item) => {
+          if (!item.backup_id) return null;
+          const backup = item.latest_backup || {};
+          const verify = item.latest_verify || {};
+          const restore = item.latest_restore || {};
+          const file = item.latest_file || {};
+          const mapping = nodeMap.get(item.backup_id);
+          const bizLine = mapping?.bizLine || "未分配业务线";
+          const instance = mapping?.instance || item.backup_id;
+          const envValue = mapping?.env || item.env || "-";
+          const restoreStatus = restore.status ? normalizeStatus(restore.status) : undefined;
+          const restoreProgress = normalizeProgress(restore.progress);
+          return {
+            backup_id: item.backup_id,
+            biz_line: bizLine,
+            instance_name: instance,
+            env: envValue,
+            type: "backup",
+            time: backup.event_time || "-",
+            status: normalizeStatus(backup.status),
+            verify_status: normalizeVerifyStatus(verify.status),
+            restore_status: restoreStatus,
+            restore_progress: restoreProgress,
+            restore_task_id: restore.task_id || "",
+            size: formatBytes(backup.size || file.size_bytes),
+            file: backup.file || file.file_name,
+            download_url: file.download_url,
+          } as BackupRow;
+        })
+        .filter(Boolean) as BackupRow[];
+      setRows(mapped);
+      setGroupOrder(order);
+    } catch (err) {
+      if (!activeRef.current) return;
+      setError("备份数据加载失败");
+    }
+  };
+
+  useEffect(() => {
+    activeRef.current = true;
+    loadData();
     return () => {
-      active = false;
+      activeRef.current = false;
     };
   }, []);
 
@@ -194,35 +256,32 @@ export default function Backups() {
     window.location.href = row.download_url;
   };
 
-  const handleVerify = (id: string) => {
-    toast.promise(
-      api.post("/api/tasks/verify", {
-        backup_id: id,
-        message: `ui verify ${id}`,
-      }),
-      {
-        loading: `正在创建校验任务 (目标: ${id})...`,
-        success: "校验任务已提交",
-        error: "校验任务创建失败",
-      }
-    );
-  };
-
   const handleRestore = (id: string) => {
     const confirmed = window.confirm(`确定要还原 ${id} 吗？该操作将覆盖目标实例数据。`);
     if (!confirmed) return;
-    toast.promise(
-      api.post("/api/tasks/restore", {
-        backup_id: id,
-        mode: "overwrite",
-        message: `ui restore overwrite ${id}`,
-      }),
-      {
-        loading: `正在创建还原任务 (目标: ${id})...`,
-        success: "还原任务已提交",
-        error: "还原任务创建失败",
-      }
-    );
+    const promise = api.post("/api/tasks/restore", {
+      backup_id: id,
+      mode: "overwrite",
+      message: `ui restore overwrite ${id}`,
+    });
+    toast.promise(promise, {
+      loading: `正在创建还原任务 (目标: ${id})...`,
+      success: "还原任务已提交",
+      error: "还原任务创建失败",
+    });
+    promise
+      .then((res) => {
+        const taskId = res.data?.task_id;
+        if (taskId) {
+          setLocation(`/tasks?task_id=${encodeURIComponent(taskId)}`);
+        }
+      })
+      .catch(() => undefined);
+  };
+
+  const handleJumpToTask = (taskId?: string) => {
+    if (!taskId) return;
+    setLocation(`/tasks?task_id=${encodeURIComponent(taskId)}`);
   };
 
   return (
@@ -298,6 +357,7 @@ export default function Backups() {
                       <TableHead>大小</TableHead>
                       <TableHead>完成时间</TableHead>
                       <TableHead>状态</TableHead>
+                      <TableHead>校验</TableHead>
                       <TableHead className="text-right">操作</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -324,14 +384,40 @@ export default function Backups() {
                         <TableCell className="font-mono text-sm">{backup.size || "-"}</TableCell>
                         <TableCell className="text-muted-foreground text-sm">{backup.time}</TableCell>
                         <TableCell>
-                          <Badge variant="outline" className={`text-[10px] h-5 px-2 capitalize ${getStatusColor(backup.status)}`}>
-                            {backup.status === "success"
-                              ? "成功"
-                              : backup.status === "failed"
-                              ? "失败"
-                              : backup.status === "warning"
-                              ? "排队"
-                              : "进行中"}
+                          <div className="flex flex-col gap-1">
+                            <Badge variant="outline" className={`text-[10px] h-5 px-2 capitalize ${getStatusColor(backup.status)}`}>
+                              {statusLabel(backup.status)}
+                            </Badge>
+                            {backup.restore_status && (
+                              <div className="text-[10px] text-muted-foreground">
+                                还原: {statusLabel(backup.restore_status)}
+                                {backup.restore_progress !== undefined ? ` ${backup.restore_progress}%` : ""}
+                                {backup.restore_task_id ? (
+                                  <button
+                                    className="ml-2 text-primary hover:underline"
+                                    onClick={() => handleJumpToTask(backup.restore_task_id)}
+                                  >
+                                    查看任务
+                                  </button>
+                                ) : null}
+                              </div>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] h-5 px-2 ${
+                              backup.verify_status === "verified"
+                                ? "border-emerald-200 text-emerald-700 bg-emerald-50"
+                                : backup.verify_status === "failed"
+                                ? "border-red-200 text-red-700 bg-red-50"
+                                : backup.verify_status === "running"
+                                ? "border-amber-200 text-amber-700 bg-amber-50"
+                                : "border-border text-muted-foreground"
+                            }`}
+                          >
+                            {verifyLabel(backup.verify_status)}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right">
@@ -344,13 +430,6 @@ export default function Backups() {
                                 disabled={!backup.download_url}
                               >
                                 <Download className="h-3 w-3" /> 下载
-                              </Button>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => handleVerify(backup.backup_id)}
-                              >
-                                <ShieldCheck className="h-3 w-3" /> 校验
                               </Button>
                               <Button
                                 variant="outline"

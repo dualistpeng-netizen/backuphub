@@ -25,7 +25,7 @@ Backup Hub 是一个“备份资产展示 + 任务调度”的运维平台：
 ### 2.4 存储
 - MySQL：主数据存储（事件、配置、文件索引）。
 - 文件系统：备份文件按业务线分层（`BACKUP_ROOT/<biz_line>/<backup_id>`），导出包（zip）独立存储。
-- 存储节点：`storage_node` 统一管理 Nginx/base_url；节点 URL 由 `base_url + backup_id` 生成，`executor` 用于 worker 远程调用映射。
+- 存储节点：`storage_node` 统一管理 Nginx/base_url；节点 URL 由 `base_url + backup_id` 生成，`executor` 用于 worker 远程调用映射，`access_*` 用于恢复连接地址。
 
 ## 3. 数据模型
 ### 3.1 MySQL 表
@@ -34,7 +34,7 @@ Backup Hub 是一个“备份资产展示 + 任务调度”的运维平台：
 - `backup_event`：事件流（任务与状态）。
 - `backup_file`：备份文件索引与删除标记。
 - `db_instance`：实例/环境映射（用于前端展示 env/mysql_version）。
-- `storage_node`：统一管理存储节点 base_url（Nginx 路径入口），包含 `executor` 映射。
+- `storage_node`：统一管理存储节点 base_url（Nginx 路径入口），包含 `executor` 映射与 `access_*` 访问地址。
 
 ### 3.2 事件载体
 - 事件字段统一写入 `backup_event.payload`（JSON）。
@@ -54,8 +54,8 @@ Backup Hub 是一个“备份资产展示 + 任务调度”的运维平台：
 - 备注：`name` 需要唯一；目录分层依赖 `code`/`name`/`id`。
 
 ##### storage_node（存储节点）
-- 字段：`id`、`name`、`base_url`、`executor`、`is_active`
-- 备注：`executor` 用于 worker 远程调用分配。
+- 字段：`id`、`name`、`base_url`、`executor`、`access_host`、`access_port`、`is_active`
+- 备注：`executor` 用于 worker 远程调用分配，`access_*` 用于恢复连接地址映射。
 
 ##### db_instance（备份实例）
 - 字段：`id`、`biz_line_id`、`storage_node_id`、`name`、`env`、`mysql_version`、`backup_id`、`backup_root`、`is_active`
@@ -99,6 +99,7 @@ Backup Hub 是一个“备份资产展示 + 任务调度”的运维平台：
 - `target`: `{host, port, container}`
 - `start_time`、`end_time`、`cost_seconds`
 - `mysql_version`（用于展示）
+- `connection`：`{host, port, access_host, access_port, container, user, password_hint, mysql_cli}`（成功时写入）
 
 ##### queued 任务事件（verify/restore）
 - `backup_file`（可选；为空时 worker 从 `backup_file` 表取最新）

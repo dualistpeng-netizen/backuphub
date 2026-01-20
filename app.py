@@ -1,5 +1,5 @@
 import json, os, sys, asyncio, httpx, re, shutil, uuid, time
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi import FastAPI, Body, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, PlainTextResponse
@@ -228,7 +228,7 @@ def load_biz_lines_from_db():
 def load_storage_nodes_from_db():
     try:
         return db_fetch_rows(
-            "SELECT id, name, base_url, executor "
+            "SELECT id, name, base_url, executor, access_host, access_port "
             "FROM storage_node "
             "WHERE is_active=1 "
             "ORDER BY id"
@@ -273,6 +273,9 @@ def normalize_storage_nodes_payload(payload):
         name = str(node.get("name") or "").strip()
         base_url = str(node.get("base_url") or "").strip()
         executor = str(node.get("executor") or "").strip()
+        access_host = str(node.get("access_host") or "").strip()
+        access_port_value = safe_int(node.get("access_port"))
+        access_port = access_port_value if access_port_value is not None else 0
         node_id = safe_int(node.get("id"))
         if not name or not base_url:
             continue
@@ -282,6 +285,8 @@ def normalize_storage_nodes_payload(payload):
                 "name": name,
                 "base_url": base_url,
                 "executor": executor,
+                "access_host": access_host,
+                "access_port": access_port,
             }
         )
     return normalized
@@ -307,20 +312,23 @@ def save_storage_nodes_to_db(nodes):
         name = node.get("name") or ""
         base_url = node.get("base_url") or ""
         executor = node.get("executor") or ""
+        access_host = node.get("access_host") or ""
+        access_port = safe_int(node.get("access_port"))
+        access_port = access_port if access_port is not None else 0
         if node_id and node_id in id_map:
             db_execute(
-                "UPDATE storage_node SET name=%s, base_url=%s, executor=%s, is_active=1 WHERE id=%s",
-                (name, base_url, executor, node_id),
+                "UPDATE storage_node SET name=%s, base_url=%s, executor=%s, access_host=%s, access_port=%s, is_active=1 WHERE id=%s",
+                (name, base_url, executor, access_host, access_port, node_id),
             )
         elif name in name_to_id:
             db_execute(
-                "UPDATE storage_node SET base_url=%s, executor=%s, is_active=1 WHERE id=%s",
-                (base_url, executor, name_to_id[name]),
+                "UPDATE storage_node SET base_url=%s, executor=%s, access_host=%s, access_port=%s, is_active=1 WHERE id=%s",
+                (base_url, executor, access_host, access_port, name_to_id[name]),
             )
         else:
             db_execute(
-                "INSERT INTO storage_node (name, base_url, executor, is_active) VALUES (%s, %s, %s, 1)",
-                (name, base_url, executor),
+                "INSERT INTO storage_node (name, base_url, executor, access_host, access_port, is_active) VALUES (%s, %s, %s, %s, %s, 1)",
+                (name, base_url, executor, access_host, access_port),
             )
 
 
@@ -573,6 +581,8 @@ def event_row_to_summary(row):
         "success_count": payload.get("success_count") or payload.get("ok"),
         "failed": payload.get("failed"),
         "cost_seconds": payload.get("cost_seconds") or payload.get("cost"),
+        "stage": payload.get("stage") or "",
+        "progress": payload.get("progress"),
         "target": payload.get("target") or {},
         "executor": row.get("executor") or "",
         "mysql_version": payload.get("mysql_version") or "",
@@ -589,7 +599,7 @@ def pick_latest_time(summary):
     return max(times) if times else ""
 
 
-def load_events(backup_id="", task_id="", event_type="", status="", limit=200):
+def load_events(backup_id="", task_id="", event_type="", status="", start_time="", end_time="", limit=200):
     where = []
     params = []
     if backup_id:
@@ -616,6 +626,12 @@ def load_events(backup_id="", task_id="", event_type="", status="", limit=200):
             placeholders = ", ".join(["%s"] * len(statuses))
             where.append(f"status IN ({placeholders})")
             params.extend(statuses)
+    if start_time:
+        where.append("event_time >= %s")
+        params.append(start_time)
+    if end_time:
+        where.append("event_time <= %s")
+        params.append(end_time)
 
     sql = (
         "SELECT event_time, type, status, backup_id, task_id, db_instance_id, executor, payload "
@@ -798,6 +814,8 @@ def load_status_maps_from_db(backup_ids):
                 "time": row.get("event_time") or "",
                 "task_id": row.get("task_id") or "",
                 "message": payload.get("message") or "",
+                "progress": payload.get("progress"),
+                "stage": payload.get("stage") or "",
             }
     return backup_map, verify_map, restore_map
 
@@ -1103,6 +1121,45 @@ def compute_total_storage_gb():
         return None
 
 
+def load_daily_backup_storage(days=14):
+    try:
+        days_int = int(days)
+    except Exception:
+        days_int = 14
+    if days_int <= 0:
+        days_int = 14
+    days_int = min(days_int, 365)
+    start_date = datetime.now() - timedelta(days=days_int - 1)
+    start_time = start_date.strftime("%Y-%m-%d 00:00:00")
+    sql = (
+        "SELECT DATE(f.created_at) AS day, f.backup_id, f.size_bytes "
+        "FROM backup_file f "
+        "JOIN ("
+        "  SELECT backup_id, DATE(created_at) AS day, MAX(id) AS max_id "
+        "  FROM backup_file "
+        "  WHERE is_deleted=0 AND created_at >= %s "
+        "  GROUP BY backup_id, DATE(created_at)"
+        ") latest ON f.id = latest.max_id "
+        "ORDER BY day ASC"
+    )
+    rows = db_fetch_rows(sql, (start_time,))
+    items = []
+    for row in rows:
+        day_value = row.get("day")
+        if hasattr(day_value, "strftime"):
+            day_str = day_value.strftime("%Y-%m-%d")
+        else:
+            day_str = str(day_value)[:10]
+        items.append(
+            {
+                "day": day_str,
+                "backup_id": row.get("backup_id") or "",
+                "size_bytes": int(row.get("size_bytes") or 0),
+            }
+        )
+    return items
+
+
 def load_all_data():
     dashboard = load_dashboard_from_db()
     total_storage_gb = compute_total_storage_gb()
@@ -1223,6 +1280,8 @@ async def get_events(
     task_id: str = "",
     event_type: str = "",
     status: str = "",
+    start_time: str = "",
+    end_time: str = "",
     limit: int = 200,
 ):
     rows = load_events(
@@ -1230,18 +1289,24 @@ async def get_events(
         task_id=task_id,
         event_type=event_type,
         status=status,
+        start_time=start_time,
+        end_time=end_time,
         limit=limit,
     )
     return {"items": [event_row_to_record(row) for row in rows]}
 
 
+@app.get("/api/backup_storage_daily")
+async def get_backup_storage_daily(days: int = 14):
+    return {"items": load_daily_backup_storage(days)}
+
+
 @app.post("/api/tasks/verify")
 async def create_verify_task(payload: dict = Body(...)):
-    backup_id = payload.get("backup_id")
-    if not backup_id:
-        raise HTTPException(status_code=400, detail="backup_id is required")
-    task_id = create_task_event("verify", payload)
-    return {"task_id": task_id}
+    raise HTTPException(
+        status_code=410,
+        detail="verify task is disabled; status is sourced from verify events",
+    )
 
 
 @app.post("/api/tasks/restore")
